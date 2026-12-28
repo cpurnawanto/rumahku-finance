@@ -14,7 +14,7 @@ import {
   DEFAULT_DEC_2026_OPENING_BALANCE,
   INITIAL_CATEGORY_PRESETS,
 } from "./presets";
-import { isSupabaseConfigured, supabase } from "./supabase";
+import { getErrorMessage, isSupabaseConfigured, supabase } from "./supabase";
 
 export interface SyncFlushResult {
   synced: number;
@@ -379,7 +379,7 @@ export async function flushSyncQueue(householdId: string): Promise<SyncFlushResu
       else synced += 1;
     } catch (err) {
       failed += 1;
-      const msg = err instanceof Error ? err.message : "Gagal sinkronisasi";
+      const msg = getErrorMessage(err, "Gagal sinkronisasi");
       await db.syncQueue.update(item.seq, {
         retries: item.retries + 1,
         last_error: msg,
@@ -426,7 +426,11 @@ export async function fetchMyHousehold(userId: string): Promise<HouseholdBootstr
 
   const householdId = myMembership.household_id as string;
 
-  const [{ data: hh }, { data: rawMembers }, { data: profiles }] = await Promise.all([
+  const [
+    { data: hh, error: hhErr },
+    { data: rawMembers, error: rawErr },
+    { data: profiles, error: profErr },
+  ] = await Promise.all([
     supabase.from("households").select("*").eq("id", householdId).single(),
     supabase
       .from("household_members")
@@ -434,6 +438,10 @@ export async function fetchMyHousehold(userId: string): Promise<HouseholdBootstr
       .eq("household_id", householdId),
     supabase.from("profiles").select("id, display_name"),
   ]);
+
+  if (hhErr) throw hhErr;
+  if (rawErr) throw rawErr;
+  if (profErr) throw profErr;
 
   const profileMap = new Map(
     (profiles ?? []).map((p: { id: string; display_name: string }) => [

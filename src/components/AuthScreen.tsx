@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Home, Lock, Mail } from "lucide-react";
-import { isSupabaseConfigured, supabase } from "../lib/supabase";
+import { getErrorMessage, isSupabaseConfigured, supabase } from "../lib/supabase";
 
 export function AuthScreen() {
   const [email, setEmail] = useState("");
@@ -34,7 +34,7 @@ export function AuthScreen() {
         );
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Gagal melakukan autentikasi.");
+      setError(getErrorMessage(err, "Gagal melakukan autentikasi."));
     } finally {
       setLoading(false);
     }

@@ -21,3 +21,19 @@ export const supabase = createClient(
     },
   }
 );
+
+/** Formats Error instances and Supabase PostgrestError plain objects into a readable string. */
+export function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (typeof err === "object" && err !== null && "message" in err) {
+    const e = err as { code?: unknown; message?: unknown; details?: unknown; hint?: unknown };
+    const parts = [
+      typeof e.code === "string" && e.code ? `[${e.code}]` : "",
+      typeof e.message === "string" ? e.message : "",
+      typeof e.details === "string" && e.details ? `(${e.details})` : "",
+      typeof e.hint === "string" && e.hint ? `Hint: ${e.hint}` : "",
+    ].filter(Boolean);
+    if (parts.length > 0) return parts.join(" ");
+  }
+  return fallback;
+}

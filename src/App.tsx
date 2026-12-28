@@ -51,7 +51,7 @@ import {
   shiftMonthKey,
 } from "./lib/finance";
 import { DEFAULT_DEC_2026_MONTH } from "./lib/presets";
-import { isSupabaseConfigured, supabase } from "./lib/supabase";
+import { getErrorMessage, isSupabaseConfigured, supabase } from "./lib/supabase";
 import {
   createCategoryLocal,
   fetchMyHousehold,
@@ -139,9 +139,7 @@ export default function App() {
         await pullHouseholdData(householdId);
         await reloadLocal(householdId);
       } catch (err) {
-        setStatusBanner(
-          err instanceof Error ? err.message : "Sinkronisasi sementara gagal."
-        );
+        setStatusBanner(getErrorMessage(err, "Sinkronisasi sementara gagal."));
       } finally {
         setSyncing(false);
       }
@@ -189,9 +187,7 @@ export default function App() {
       }
     } catch (err) {
       setHouseholdChecked(true);
-      setStatusBanner(
-        err instanceof Error ? err.message : "Gagal memuat data rumah tangga."
-      );
+      setStatusBanner(getErrorMessage(err, "Gagal memuat data rumah tangga."));
     }
   }, [session, reloadLocal, syncNow]);
 
@@ -434,9 +430,7 @@ export default function App() {
         "Kategori asli Desember 2026 & saldo awal Rp5.300.000 berhasil dimuat."
       );
     } catch (err) {
-      setStatusBanner(
-        err instanceof Error ? err.message : "Gagal memuat kategori awal."
-      );
+      setStatusBanner(getErrorMessage(err, "Gagal memuat kategori awal."));
     } finally {
       setSyncing(false);
     }
