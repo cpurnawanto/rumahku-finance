@@ -178,6 +178,7 @@ export default function App() {
       return;
     }
     try {
+      setStatusBanner(null);
       const info = await fetchMyHousehold(session.user.id);
       setHousehold(info.household);
       setMembers(info.members);
@@ -344,10 +345,15 @@ export default function App() {
       <div className="auth-wrap">
         <div className="auth-card">
           <h2 style={{ marginTop: 0, fontSize: 19 }}>Akun Belum Terhubung ke Keluarga</h2>
+          {statusBanner && (
+            <div className="alert error" style={{ marginTop: 10 }}>
+              <strong>Detail error Supabase:</strong> {statusBanner}
+            </div>
+          )}
           <p style={{ fontSize: 13, color: "var(--ink-secondary)", lineHeight: 1.5 }}>
             Anda sudah login sebagai <strong>{session.user.email}</strong>, namun UUID
-            akun ini belum dimasukkan ke tabel <code>household_members</code> di
-            Supabase.
+            akun ini belum terbaca di tabel <code>household_members</code> pada
+            project Supabase yang terhubung.
           </p>
           <div className="card" style={{ background: "var(--surface-muted)" }}>
             <div style={{ fontSize: 11, color: "var(--ink-secondary)" }}>
