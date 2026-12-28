@@ -699,7 +699,13 @@ export async function pullHouseholdData(householdId: string): Promise<void> {
         }
       }
 
-      // Keep local dirty transactions untouched; replace/insert clean remote rows
+      // Remove stale synced rows that no longer exist on the server, keeping local dirty rows
+      await db.transactions
+        .where("household_id")
+        .equals(householdId)
+        .filter((t) => !dirtyIds.has(t.id))
+        .delete();
+
       const cleanRemote = ((txRes.data ?? []) as Transaction[])
         .filter((r) => !dirtyIds.has(r.id))
         .map((r) => ({ ...r, sync_status: "synced" as const, sync_error: null }));

@@ -27,16 +27,23 @@ export const INITIAL_EXPENSE_CATEGORIES: string[] = [
   "Gift",
   "Perjadin",
   "Savings",
+  "ponti",
+  "biaya administrasi",
+  "Perawatan Kendaraan",
   "Lainnya",
 ];
 
 export const INITIAL_INCOME_CATEGORIES: string[] = [
-  "Gaji",
-  "Tukin",
-  "Uang Makan",
-  "Honor",
-  "Lembur",
-  "Saving",
+  "Gaji Induk candra",
+  "gaji induk bila",
+  "Uang Makan candra",
+  "uang makan bila",
+  "Tukin candra",
+  "tukin bila",
+  "honor pengadaan candra",
+  "honor ppabp bila",
+  "lembur bila",
+  "saving",
   "Lainnya",
 ];
 
