@@ -51,7 +51,12 @@ import {
   shiftMonthKey,
 } from "./lib/finance";
 import { DEFAULT_DEC_2026_MONTH } from "./lib/presets";
-import { getErrorMessage, isSupabaseConfigured, supabase } from "./lib/supabase";
+import {
+  getErrorMessage,
+  isSupabaseConfigured,
+  supabase,
+  supabaseHost,
+} from "./lib/supabase";
 import {
   createCategoryLocal,
   fetchMyHousehold,
@@ -374,6 +379,9 @@ export default function App() {
               </button>
             </div>
           </div>
+          <p style={{ fontSize: 12, color: "var(--ink-secondary)" }}>
+            Project Supabase: <code>{supabaseHost}</code> · Versi <code>0.1.3</code>
+          </p>
           <p style={{ fontSize: 12, color: "var(--ink-secondary)" }}>
             Jalankan query insert <code>households</code>, <code>profiles</code>, dan{" "}
             <code>household_members</code> pada Supabase SQL Editor, lalu tekan tombol

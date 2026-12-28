@@ -10,6 +10,15 @@ export const isSupabaseConfigured =
   !supabaseUrl.includes("PROJECT_REF") &&
   !supabaseAnonKey.includes("YOUR_SUPABASE_ANON_KEY");
 
+export const supabaseHost = (() => {
+  if (!supabaseUrl) return "(kosong)";
+  try {
+    return new URL(supabaseUrl).host;
+  } catch {
+    return `URL tidak valid: ${supabaseUrl}`;
+  }
+})();
+
 export const supabase = createClient(
   isSupabaseConfigured ? supabaseUrl : "https://placeholder.supabase.co",
   isSupabaseConfigured ? supabaseAnonKey : "placeholder-anon-key",
@@ -22,18 +31,30 @@ export const supabase = createClient(
   }
 );
 
-/** Formats Error instances and Supabase PostgrestError plain objects into a readable string. */
+/** Formats Error instances, Supabase PostgrestError objects, or unknown values into a readable string. */
 export function getErrorMessage(err: unknown, fallback: string): string {
-  if (err instanceof Error && err.message) return err.message;
-  if (typeof err === "object" && err !== null && "message" in err) {
-    const e = err as { code?: unknown; message?: unknown; details?: unknown; hint?: unknown };
+  if (typeof err === "string" && err.trim()) return err;
+  if (err instanceof Error) {
+    return err.message ? `${err.name}: ${err.message}` : err.name || fallback;
+  }
+  if (typeof err === "object" && err !== null) {
+    const e = err as Record<string, unknown>;
     const parts = [
       typeof e.code === "string" && e.code ? `[${e.code}]` : "",
+      typeof e.status === "number" ? `HTTP ${e.status}` : "",
       typeof e.message === "string" ? e.message : "",
+      typeof e.error_description === "string" ? e.error_description : "",
+      typeof e.error === "string" ? e.error : "",
       typeof e.details === "string" && e.details ? `(${e.details})` : "",
       typeof e.hint === "string" && e.hint ? `Hint: ${e.hint}` : "",
     ].filter(Boolean);
     if (parts.length > 0) return parts.join(" ");
+    try {
+      const raw = JSON.stringify(err);
+      if (raw && raw !== "{}") return raw;
+    } catch {
+      // ignore circular
+    }
   }
-  return fallback;
+  return `${fallback} (${String(err)})`;
 }
