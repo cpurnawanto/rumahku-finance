@@ -82,3 +82,14 @@ export interface SyncConflict {
   server_version: Transaction;
   detected_at: string;
 }
+
+export interface AnnualSavingPlan {
+  id: string;
+  household_id: string;
+  year: number;
+  month: number; // 0 = Saldo awal tahun, 1..12 = Jan..Des
+  planned_save: number; // target setor ke pos Savings (expense)
+  planned_use: number; // rencana pencairan pos Saving (income)
+  note: string;
+  updated_at?: string;
+}

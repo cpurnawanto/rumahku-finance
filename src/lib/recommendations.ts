@@ -1,5 +1,6 @@
-import type { Budget, Category, Transaction } from "../domain";
+import type { AnnualSavingPlan, Budget, Category, Transaction } from "../domain";
 import { formatIDR } from "../money";
+import { computeAnnualSavingSummary, isSavingCategoryName } from "./annualPlan";
 import { activeTransactions, getMonthKey } from "./finance";
 
 export type ProjectionStatus =
@@ -104,6 +105,7 @@ export function analyzeMonthRecommendations(
   budgets: Budget[],
   totalIncome: number,
   totalExpense: number,
+  annualPlans: AnnualSavingPlan[] = [],
   referenceDate = new Date()
 ): RecommendationAnalysis {
   const metrics = getMonthDayMetrics(monthKey, referenceDate);
@@ -162,8 +164,16 @@ export function analyzeMonthRecommendations(
         ? Math.max(0, Math.floor(remainingBudget / metrics.remainingDays))
         : Math.max(0, remainingBudget);
 
+    const isSavingPos = isSavingCategoryName(cat.name);
     let status: ProjectionStatus = "healthy";
-    if (actual > planned) {
+    if (isSavingPos) {
+      // Saving diperlakukan sebagai pengeluaran wajib: mencapai/melebihi target itu baik.
+      if (actual >= planned) {
+        status = "healthy";
+      } else if (metrics.monthProgressPct >= 0.4 && actualPct < 80) {
+        status = "underutilized";
+      }
+    } else if (actual > planned) {
       status = "over";
     } else if (projected > planned) {
       status = "risk";
@@ -211,12 +221,26 @@ export function analyzeMonthRecommendations(
   const totalActualInBudgeted = projections.reduce((s, p) => s + p.actual, 0);
   const totalProjectedInBudgeted = projections.reduce((s, p) => s + p.projected, 0);
 
+  const selectedYear = Number(monthKey.slice(0, 4));
+  const selectedMonthNum = Number(monthKey.slice(5, 7));
+  const annualSummary = computeAnnualSavingSummary(
+    selectedYear,
+    annualPlans,
+    transactions,
+    categories
+  );
+  const currentMonthAnnualRow = annualSummary.months.find(
+    (m) => m.month === selectedMonthNum
+  );
+
   const insights = buildInsights({
     metrics,
     projections,
     unbudgeted,
     totalIncome,
     totalExpense,
+    annualSummary,
+    currentMonthAnnualRow,
   });
 
   return {
@@ -236,8 +260,18 @@ function buildInsights(params: {
   unbudgeted: UnbudgetedSpendItem[];
   totalIncome: number;
   totalExpense: number;
+  annualSummary: ReturnType<typeof computeAnnualSavingSummary>;
+  currentMonthAnnualRow?: ReturnType<typeof computeAnnualSavingSummary>["months"][number];
 }): AgentInsight[] {
-  const { metrics, projections, unbudgeted, totalIncome, totalExpense } = params;
+  const {
+    metrics,
+    projections,
+    unbudgeted,
+    totalIncome,
+    totalExpense,
+    annualSummary,
+    currentMonthAnnualRow,
+  } = params;
   const insights: AgentInsight[] = [];
 
   const overItems = projections.filter((p) => p.status === "over");
@@ -330,6 +364,33 @@ function buildInsights(params: {
       message: `Pengeluaran ${top.categoryName} sudah mencapai ${formatIDR(
         top.actual
       )} (${top.txCount}x) namun belum punya batas anggaran. Pertimbangkan pasang batas di tab Anggaran.`,
+    });
+  }
+
+  if (annualSummary.shortfalls.length > 0) {
+    const first = annualSummary.shortfalls[0];
+    insights.push({
+      id: `annual-shortfall-${first.month}`,
+      tone: "saving",
+      tag: `Rencana Tahunan · Defisit ${first.monthLabel}`,
+      message: `Rencana pemakaian tabungan di bulan ${first.monthLabel} masih kurang ${formatIDR(
+        first.deficit
+      )}. Tambah setoran pos Savings sekitar ${formatIDR(
+        first.extraPerMonthNeeded
+      )}/bulan sebelum ${first.monthLabel}.`,
+    });
+  } else if (
+    currentMonthAnnualRow &&
+    currentMonthAnnualRow.plannedSave > currentMonthAnnualRow.actualSave
+  ) {
+    const need = currentMonthAnnualRow.plannedSave - currentMonthAnnualRow.actualSave;
+    insights.push({
+      id: `annual-save-month-${currentMonthAnnualRow.month}`,
+      tone: "optimize",
+      tag: `Target Nabung ${currentMonthAnnualRow.label}`,
+      message: `Sesuai rencana tahunan, pos Savings bulan ini masih perlu setor ${formatIDR(
+        need
+      )} lagi agar rencana penggunaan tahun ${annualSummary.year} tetap aman.`,
     });
   }
 

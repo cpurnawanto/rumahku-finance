@@ -1,4 +1,5 @@
 import type {
+  AnnualSavingPlan,
   Budget,
   Category,
   CategoryType,
@@ -231,6 +232,51 @@ export async function createCategoryLocal(
   return record;
 }
 
+export async function saveAnnualSavingPlanLocal(
+  householdId: string,
+  year: number,
+  month: number,
+  plannedSave: number,
+  plannedUse: number,
+  note: string,
+  existing?: AnnualSavingPlan
+): Promise<AnnualSavingPlan> {
+  const timestamp = nowISO();
+  const record: AnnualSavingPlan = {
+    id: existing?.id ?? crypto.randomUUID(),
+    household_id: householdId,
+    year,
+    month,
+    planned_save: Math.max(0, Math.round(plannedSave)),
+    planned_use: Math.max(0, Math.round(plannedUse)),
+    note: note.trim(),
+    updated_at: timestamp,
+  };
+
+  await db.annualSavingPlans.put(record);
+  await db.syncQueue.add({
+    entity: "annual_saving_plan",
+    action: "upsert",
+    record_id: record.id,
+    household_id: householdId,
+    client_mutation_id: crypto.randomUUID(),
+    payload: {
+      id: record.id,
+      household_id: record.household_id,
+      year: record.year,
+      month: record.month,
+      planned_save: record.planned_save,
+      planned_use: record.planned_use,
+      note: record.note,
+    },
+    created_at: timestamp,
+    retries: 0,
+    last_error: null,
+  });
+
+  return record;
+}
+
 export async function resolveConflictUseLocal(conflictId: string): Promise<void> {
   const conflict = await db.conflicts.get(conflictId);
   if (!conflict) return;
@@ -350,6 +396,17 @@ async function processQueueItem(item: SyncQueueItem): Promise<"synced" | "confli
       .single();
     if (error) throw error;
     await db.categories.put(data as Category);
+    return "synced";
+  }
+
+  if (item.entity === "annual_saving_plan") {
+    const { data, error } = await supabase
+      .from("annual_saving_plans")
+      .upsert(item.payload, { onConflict: "household_id,year,month" })
+      .select("*")
+      .single();
+    if (error) throw error;
+    await db.annualSavingPlans.put(data as AnnualSavingPlan);
     return "synced";
   }
 
@@ -475,7 +532,7 @@ export async function fetchMyHousehold(userId: string): Promise<HouseholdBootstr
 export async function pullHouseholdData(householdId: string): Promise<void> {
   if (!isSupabaseConfigured || !navigator.onLine) return;
 
-  const [catRes, budRes, balRes, txRes] = await Promise.all([
+  const [catRes, budRes, balRes, txRes, planRes] = await Promise.all([
     supabase
       .from("categories")
       .select("*")
@@ -488,12 +545,18 @@ export async function pullHouseholdData(householdId: string): Promise<void> {
       .select("*")
       .eq("household_id", householdId)
       .order("transaction_date", { ascending: false }),
+    supabase.from("annual_saving_plans").select("*").eq("household_id", householdId),
   ]);
 
   if (catRes.error) throw catRes.error;
   if (budRes.error) throw budRes.error;
   if (balRes.error) throw balRes.error;
   if (txRes.error) throw txRes.error;
+  // Ignore missing table error if 003_annual_saving_plans.sql has not been applied yet
+  const planMissingTable =
+    planRes.error &&
+    (planRes.error.code === "42P01" || planRes.error.code === "PGRST205");
+  if (planRes.error && !planMissingTable) throw planRes.error;
 
   const pendingOrFailed = await db.transactions
     .where("household_id")
@@ -504,7 +567,7 @@ export async function pullHouseholdData(householdId: string): Promise<void> {
 
   await db.transaction(
     "rw",
-    [db.categories, db.budgets, db.monthlyBalances, db.transactions],
+    [db.categories, db.budgets, db.monthlyBalances, db.transactions, db.annualSavingPlans],
     async () => {
       await db.categories.where("household_id").equals(householdId).delete();
       if (catRes.data?.length) await db.categories.bulkPut(catRes.data as Category[]);
@@ -515,6 +578,13 @@ export async function pullHouseholdData(householdId: string): Promise<void> {
       await db.monthlyBalances.where("household_id").equals(householdId).delete();
       if (balRes.data?.length) {
         await db.monthlyBalances.bulkPut(balRes.data as MonthlyBalance[]);
+      }
+
+      if (!planMissingTable) {
+        await db.annualSavingPlans.where("household_id").equals(householdId).delete();
+        if (planRes.data?.length) {
+          await db.annualSavingPlans.bulkPut(planRes.data as AnnualSavingPlan[]);
+        }
       }
 
       // Keep local dirty transactions untouched; replace/insert clean remote rows

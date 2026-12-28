@@ -16,6 +16,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import type {
+  AnnualSavingPlan,
   Budget,
   Category,
   Household,
@@ -27,6 +28,7 @@ import type {
   TransactionType,
 } from "./domain";
 import { formatIDR } from "./money";
+import { AnnualPlanView } from "./components/AnnualPlanView";
 import { AuthScreen } from "./components/AuthScreen";
 import { RecommendationsTab } from "./components/RecommendationsTab";
 import { TransactionModal } from "./components/TransactionModal";
@@ -56,6 +58,7 @@ import {
   pullHouseholdData,
   resolveConflictUseLocal,
   resolveConflictUseServer,
+  saveAnnualSavingPlanLocal,
   saveBudgetLocal,
   saveMonthlyBalanceLocal,
   saveTransactionLocal,
@@ -77,11 +80,14 @@ export default function App() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [monthlyBalances, setMonthlyBalances] = useState<MonthlyBalance[]>([]);
+  const [annualPlans, setAnnualPlans] = useState<AnnualSavingPlan[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [conflicts, setConflicts] = useState<SyncConflict[]>([]);
   const [queueCount, setQueueCount] = useState(0);
 
   const [activeTab, setActiveTab] = useState<TabId>("home");
+  const [budgetViewMode, setBudgetViewMode] = useState<"monthly" | "annual">("monthly");
+  const [selectedYear, setSelectedYear] = useState(2026);
   const [selectedMonth, setSelectedMonth] = useState(DEFAULT_DEC_2026_MONTH);
   const [isOnline, setIsOnline] = useState(() => navigator.onLine);
   const [syncing, setSyncing] = useState(false);
@@ -102,10 +108,11 @@ export default function App() {
   const [newCategoryName, setNewCategoryName] = useState("");
 
   const reloadLocal = useCallback(async (householdId: string) => {
-    const [cats, buds, bals, txs, confs, pendingQueue] = await Promise.all([
+    const [cats, buds, bals, plans, txs, confs, pendingQueue] = await Promise.all([
       db.categories.where("household_id").equals(householdId).sortBy("sort_order"),
       db.budgets.where("household_id").equals(householdId).toArray(),
       db.monthlyBalances.where("household_id").equals(householdId).toArray(),
+      db.annualSavingPlans.where("household_id").equals(householdId).toArray(),
       db.transactions.where("household_id").equals(householdId).toArray(),
       db.conflicts.toArray(),
       db.syncQueue.where("household_id").equals(householdId).count(),
@@ -119,6 +126,7 @@ export default function App() {
     setCategories(cats);
     setBudgets(buds);
     setMonthlyBalances(bals);
+    setAnnualPlans(plans);
     setTransactions(txs);
     setConflicts(confs);
     setQueueCount(pendingQueue);
@@ -465,6 +473,28 @@ export default function App() {
       expenseCategories.length + 1
     );
     setNewCategoryName("");
+    await reloadLocal(household.id);
+    if (navigator.onLine) await syncNow(household.id);
+  }
+
+  async function handleSaveAnnualPlan(
+    year: number,
+    month: number,
+    plannedSave: number,
+    plannedUse: number,
+    note: string,
+    existing?: AnnualSavingPlan
+  ) {
+    if (!household) return;
+    await saveAnnualSavingPlanLocal(
+      household.id,
+      year,
+      month,
+      plannedSave,
+      plannedUse,
+      note,
+      existing
+    );
     await reloadLocal(household.id);
     if (navigator.onLine) await syncNow(household.id);
   }
@@ -874,79 +904,110 @@ export default function App() {
 
       {activeTab === "budgets" && (
         <>
-          <div className="card">
-            <div style={{ fontSize: 13, color: "var(--ink-secondary)" }}>
-              Tambah Kategori Pengeluaran Baru
-            </div>
-            <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
-              <input
-                className="input"
-                placeholder="Nama kategori..."
-                value={newCategoryName}
-                onChange={(e) => setNewCategoryName(e.target.value)}
-              />
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={handleAddCategory}
-              >
-                Tambah
-              </button>
-            </div>
+          <div className="segmented two" style={{ marginBottom: 12 }}>
+            <button
+              type="button"
+              className={budgetViewMode === "monthly" ? "active" : ""}
+              onClick={() => setBudgetViewMode("monthly")}
+            >
+              Anggaran Bulanan
+            </button>
+            <button
+              type="button"
+              className={budgetViewMode === "annual" ? "active" : ""}
+              onClick={() => setBudgetViewMode("annual")}
+            >
+              Rencana Tahunan
+            </button>
           </div>
 
-          <div className="card">
-            <h2 className="section-title" style={{ marginBottom: 12 }}>
-              Anggaran Bulanan ({formatMonthLabel(selectedMonth)})
-            </h2>
-            {expenseCategories.map((cat) => {
-              const budgetRow = budgets.find(
-                (b) => b.month === selectedMonth && b.category_id === cat.id
-              );
-              const planned = budgetRow?.planned_amount ?? 0;
-              const actual =
-                expenseBreakdown.find((r) => r.categoryId === cat.id)?.total ?? 0;
-              const pct = planned > 0 ? Math.round((actual / planned) * 100) : 0;
-              const barClass =
-                pct > 100 ? "over" : pct >= 80 ? "warn" : "";
-
-              return (
-                <div
-                  key={cat.id}
-                  style={{
-                    padding: "10px 0",
-                    borderBottom: "1px solid var(--border)",
-                    cursor: "pointer",
-                  }}
-                  onClick={() => {
-                    setEditingBudgetCat(cat);
-                    setBudgetInput(String(planned));
-                  }}
-                >
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      fontSize: 13,
-                    }}
-                  >
-                    <strong>{cat.name}</strong>
-                    <span className="tabular">
-                      {formatIDR(actual)} / {planned > 0 ? formatIDR(planned) : "Belum diatur"}
-                    </span>
-                  </div>
-                  {planned > 0 && (
-                    <div className="progress-track">
-                      <div
-                        className={`progress-fill ${barClass}`}
-                        style={{ width: `${Math.min(100, pct)}%` }}
-                      />
-                    </div>
-                  )}
+          {budgetViewMode === "monthly" ? (
+            <>
+              <div className="card">
+                <div style={{ fontSize: 13, color: "var(--ink-secondary)" }}>
+                  Tambah Kategori Pengeluaran Baru
                 </div>
-              );
-            })}
-          </div>
+                <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                  <input
+                    className="input"
+                    placeholder="Nama kategori..."
+                    value={newCategoryName}
+                    onChange={(e) => setNewCategoryName(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={handleAddCategory}
+                  >
+                    Tambah
+                  </button>
+                </div>
+              </div>
+
+              <div className="card">
+                <h2 className="section-title" style={{ marginBottom: 12 }}>
+                  Anggaran Bulanan ({formatMonthLabel(selectedMonth)})
+                </h2>
+                {expenseCategories.map((cat) => {
+                  const budgetRow = budgets.find(
+                    (b) => b.month === selectedMonth && b.category_id === cat.id
+                  );
+                  const planned = budgetRow?.planned_amount ?? 0;
+                  const actual =
+                    expenseBreakdown.find((r) => r.categoryId === cat.id)?.total ?? 0;
+                  const pct = planned > 0 ? Math.round((actual / planned) * 100) : 0;
+                  const barClass =
+                    pct > 100 ? "over" : pct >= 80 ? "warn" : "";
+
+                  return (
+                    <div
+                      key={cat.id}
+                      style={{
+                        padding: "10px 0",
+                        borderBottom: "1px solid var(--border)",
+                        cursor: "pointer",
+                      }}
+                      onClick={() => {
+                        setEditingBudgetCat(cat);
+                        setBudgetInput(String(planned));
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          fontSize: 13,
+                        }}
+                      >
+                        <strong>{cat.name}</strong>
+                        <span className="tabular">
+                          {formatIDR(actual)} /{" "}
+                          {planned > 0 ? formatIDR(planned) : "Belum diatur"}
+                        </span>
+                      </div>
+                      {planned > 0 && (
+                        <div className="progress-track">
+                          <div
+                            className={`progress-fill ${barClass}`}
+                            style={{ width: `${Math.min(100, pct)}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          ) : (
+            <AnnualPlanView
+              year={selectedYear}
+              plans={annualPlans}
+              transactions={transactions}
+              categories={categories}
+              onYearChange={setSelectedYear}
+              onSaveMonthPlan={handleSaveAnnualPlan}
+            />
+          )}
         </>
       )}
 
@@ -956,6 +1017,7 @@ export default function App() {
           transactions={transactions}
           categories={categories}
           budgets={budgets}
+          annualPlans={annualPlans}
           totalIncome={monthSummary.totalIncome}
           totalExpense={monthSummary.totalExpense}
           currentUserName={currentUserName}

@@ -9,7 +9,7 @@ import {
   Sparkles,
   TrendingUp,
 } from "lucide-react";
-import type { Budget, Category, Transaction } from "../domain";
+import type { AnnualSavingPlan, Budget, Category, Transaction } from "../domain";
 import { formatIDR } from "../money";
 import { formatMonthLabel } from "../lib/finance";
 import {
@@ -23,6 +23,7 @@ interface RecommendationsTabProps {
   transactions: Transaction[];
   categories: Category[];
   budgets: Budget[];
+  annualPlans: AnnualSavingPlan[];
   totalIncome: number;
   totalExpense: number;
   currentUserName: string;
@@ -50,6 +51,7 @@ export function RecommendationsTab({
   transactions,
   categories,
   budgets,
+  annualPlans,
   totalIncome,
   totalExpense,
   currentUserName,
@@ -66,9 +68,10 @@ export function RecommendationsTab({
         categories,
         budgets,
         totalIncome,
-        totalExpense
+        totalExpense,
+        annualPlans
       ),
-    [selectedMonth, transactions, categories, budgets, totalIncome, totalExpense]
+    [selectedMonth, transactions, categories, budgets, totalIncome, totalExpense, annualPlans]
   );
 
   const [chartFilter, setChartFilter] = useState<ChartFilter>("all");
