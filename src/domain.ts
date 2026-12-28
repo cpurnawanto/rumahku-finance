@@ -1,19 +1,42 @@
-export type TransactionType = "income" | "expense";
-export type CategoryType = TransactionType;
+export type TransactionType = "income" | "expense" | "transfer";
+export type CategoryType = "income" | "expense";
+export type SyncStatus = "synced" | "pending" | "failed";
+
+export interface Profile {
+  id: string;
+  display_name: string;
+  created_at?: string;
+}
+
+export interface Household {
+  id: string;
+  name: string;
+  created_at?: string;
+}
+
+export interface HouseholdMember {
+  household_id: string;
+  user_id: string;
+  role: "owner" | "member";
+  display_name: string;
+}
 
 export interface Transaction {
   id: string;
   household_id: string;
   type: TransactionType;
-  amount: number; // integer rupiah
+  amount: number; // integer rupiah (BIGINT)
   transaction_date: string; // YYYY-MM-DD
-  category_id: string;
+  category_id: string | null;
   description: string;
   paid_by: string; // auth user UUID of Candra or Bila
   created_by: string; // auth user UUID who entered the record
+  client_mutation_id: string | null;
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
+  sync_status?: SyncStatus;
+  sync_error?: string | null;
 }
 
 export interface Category {
@@ -29,22 +52,33 @@ export interface Budget {
   id: string;
   household_id: string;
   category_id: string;
-  month: string; // first day of month
+  month: string; // YYYY-MM-01
   planned_amount: number;
+  updated_at?: string;
 }
 
 export interface MonthlyBalance {
   id: string;
   household_id: string;
-  month: string; // first day of month
+  month: string; // YYYY-MM-01
   opening_balance: number;
+  updated_at?: string;
 }
 
 export interface TransactionDraft {
+  id?: string;
   type: TransactionType;
   amount: number;
   transaction_date: string;
-  category_id: string;
+  category_id: string | null;
   description: string;
   paid_by: string;
+}
+
+export interface SyncConflict {
+  id: string;
+  transaction_id: string;
+  local_version: Transaction;
+  server_version: Transaction;
+  detected_at: string;
 }
