@@ -1,23 +1,19 @@
-import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import {
   AlertTriangle,
-  BarChart3,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   CloudOff,
   Copy,
-  Download,
   Home,
   List,
-  LogOut,
   PieChart,
   Plus,
   RefreshCw,
   Search,
   Sparkles,
-  Upload,
 } from "lucide-react";
 import type {
   Budget,
@@ -32,13 +28,9 @@ import type {
 } from "./domain";
 import { formatIDR } from "./money";
 import { AuthScreen } from "./components/AuthScreen";
+import { RecommendationsTab } from "./components/RecommendationsTab";
 import { TransactionModal } from "./components/TransactionModal";
 import { db } from "./lib/db";
-import {
-  exportHouseholdWorkbook,
-  parseExcelTransactionsPreview,
-  type ImportedRowPreview,
-} from "./lib/excel";
 import {
   activeTransactions,
   computeCategoryBreakdown,
@@ -71,7 +63,7 @@ import {
   softDeleteTransactionLocal,
 } from "./lib/sync";
 
-type TabId = "home" | "transactions" | "budgets" | "reports";
+type TabId = "home" | "transactions" | "budgets" | "recommendations";
 type TxFilter = "all" | TransactionType | "unsynced";
 
 export default function App() {
@@ -108,9 +100,6 @@ export default function App() {
   const [budgetInput, setBudgetInput] = useState("");
 
   const [newCategoryName, setNewCategoryName] = useState("");
-  const [importRows, setImportRows] = useState<ImportedRowPreview[] | null>(null);
-  const [importPayerId, setImportPayerId] = useState<string>("");
-  const [importing, setImporting] = useState(false);
 
   const reloadLocal = useCallback(async (householdId: string) => {
     const [cats, buds, bals, txs, confs, pendingQueue] = await Promise.all([
@@ -307,11 +296,6 @@ export default function App() {
     [selectedMonth, transactions, categories]
   );
 
-  const incomeBreakdown = useMemo(
-    () => computeCategoryBreakdown(selectedMonth, "income", transactions, categories),
-    [selectedMonth, transactions, categories]
-  );
-
   const payerBreakdown = useMemo(
     () => computePayerBreakdown(selectedMonth, transactions, members),
     [selectedMonth, transactions, members]
@@ -483,53 +467,6 @@ export default function App() {
     setNewCategoryName("");
     await reloadLocal(household.id);
     if (navigator.onLine) await syncNow(household.id);
-  }
-
-  async function handleExcelFileSelect(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const rows = await parseExcelTransactionsPreview(file);
-    setImportPayerId(currentUserId);
-    setImportRows(rows);
-    e.target.value = "";
-  }
-
-  async function handleConfirmImport() {
-    if (!household || !importRows || importRows.length === 0) return;
-    setImporting(true);
-    try {
-      const catByName = new Map(
-        categories.map((c) => [`${c.type}:${c.name.toLowerCase()}`, c.id])
-      );
-      for (const row of importRows) {
-        const matchedMember = members.find((m) =>
-          row.payerHint.toLowerCase().includes(m.display_name.toLowerCase())
-        );
-        const payerId = matchedMember?.user_id ?? (importPayerId || currentUserId);
-        const catId =
-          row.type === "transfer"
-            ? null
-            : catByName.get(`${row.type}:${row.categoryName.toLowerCase()}`) ??
-              categories.find((c) => c.type === row.type && c.name === "Lainnya")?.id ??
-              categories.find((c) => c.type === row.type)?.id ??
-              null;
-
-        await saveTransactionLocal(household.id, currentUserId, {
-          type: row.type,
-          amount: row.amount,
-          transaction_date: row.transaction_date,
-          category_id: catId,
-          description: row.description,
-          paid_by: payerId,
-        });
-      }
-      setImportRows(null);
-      await reloadLocal(household.id);
-      if (navigator.onLine) await syncNow(household.id);
-      setStatusBanner(`${importRows.length} transaksi draft berhasil diimpor.`);
-    } finally {
-      setImporting(false);
-    }
   }
 
   function renderSyncPill() {
@@ -821,9 +758,9 @@ export default function App() {
             <button
               type="button"
               className="link-btn"
-              onClick={() => setActiveTab("reports")}
+              onClick={() => setActiveTab("recommendations")}
             >
-              Lihat Laporan
+              Rekomendasi AI
             </button>
           </div>
           <div className="card">
@@ -1013,145 +950,23 @@ export default function App() {
         </>
       )}
 
-      {activeTab === "reports" && (
-        <>
-          <div className="card">
-            <h2 className="section-title" style={{ marginBottom: 10 }}>
-              Ekspor &amp; Impor Excel
-            </h2>
-            <p style={{ fontSize: 12, color: "var(--ink-secondary)", marginTop: 0 }}>
-              Ekspor data bulan {formatMonthLabel(selectedMonth)} ke file{" "}
-              <code>.xlsx</code> atau impor draft transaksi dari Excel.
-            </p>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <button
-                type="button"
-                className="btn-primary"
-                style={{ flex: 1, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6 }}
-                onClick={() =>
-                  exportHouseholdWorkbook(
-                    selectedMonth,
-                    household?.name ?? "RUMAHKU",
-                    transactions,
-                    categories,
-                    budgets,
-                    monthlyBalances,
-                    members
-                  )
-                }
-              >
-                <Download size={16} />
-                Ekspor Excel (.xlsx)
-              </button>
-              <label
-                className="btn-secondary"
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 6,
-                  cursor: "pointer",
-                }}
-              >
-                <Upload size={16} />
-                Impor Excel
-                <input
-                  type="file"
-                  accept=".xlsx,.xls,.csv"
-                  hidden
-                  onChange={handleExcelFileSelect}
-                />
-              </label>
-            </div>
-          </div>
-
-          <div className="card">
-            <h2 className="section-title" style={{ marginBottom: 10 }}>
-              Ringkasan Pemasukan
-            </h2>
-            {incomeBreakdown.length === 0 ? (
-              <div style={{ fontSize: 13, color: "var(--ink-secondary)" }}>
-                Belum ada pemasukan di bulan ini.
-              </div>
-            ) : (
-              incomeBreakdown.map((row) => (
-                <div
-                  key={row.categoryName}
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    padding: "7px 0",
-                    borderBottom: "1px solid var(--border)",
-                    fontSize: 13,
-                  }}
-                >
-                  <span>
-                    {row.categoryName} ({row.count}x)
-                  </span>
-                  <strong className="tabular" style={{ color: "var(--income)" }}>
-                    +{formatIDR(row.total)}
-                  </strong>
-                </div>
-              ))
-            )}
-          </div>
-
-          <div className="card">
-            <h2 className="section-title" style={{ marginBottom: 10 }}>
-              Ringkasan Pengeluaran
-            </h2>
-            {expenseBreakdown.length === 0 ? (
-              <div style={{ fontSize: 13, color: "var(--ink-secondary)" }}>
-                Belum ada pengeluaran di bulan ini.
-              </div>
-            ) : (
-              expenseBreakdown.map((row) => (
-                <div
-                  key={row.categoryName}
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    padding: "7px 0",
-                    borderBottom: "1px solid var(--border)",
-                    fontSize: 13,
-                  }}
-                >
-                  <span>
-                    {row.categoryName} ({row.count}x)
-                  </span>
-                  <strong className="tabular" style={{ color: "var(--expense)" }}>
-                    -{formatIDR(row.total)}
-                  </strong>
-                </div>
-              ))
-            )}
-          </div>
-
-          <div className="card">
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-              }}
-            >
-              <div>
-                <div style={{ fontSize: 14, fontWeight: 700 }}>{currentUserName}</div>
-                <div style={{ fontSize: 12, color: "var(--ink-secondary)" }}>
-                  {session.user.email}
-                </div>
-              </div>
-              <button
-                type="button"
-                className="btn-danger"
-                onClick={() => supabase.auth.signOut()}
-                style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
-              >
-                <LogOut size={15} />
-                Keluar
-              </button>
-            </div>
-          </div>
-        </>
+      {activeTab === "recommendations" && (
+        <RecommendationsTab
+          selectedMonth={selectedMonth}
+          transactions={transactions}
+          categories={categories}
+          budgets={budgets}
+          totalIncome={monthSummary.totalIncome}
+          totalExpense={monthSummary.totalExpense}
+          currentUserName={currentUserName}
+          currentUserEmail={session.user.email ?? ""}
+          onGoToBudgets={() => setActiveTab("budgets")}
+          onEditBudgetCategory={(cat, currentPlanned) => {
+            setEditingBudgetCat(cat);
+            setBudgetInput(String(currentPlanned));
+          }}
+          onSignOut={() => supabase.auth.signOut()}
+        />
       )}
 
       {/* Bottom Tab Bar */}
@@ -1194,11 +1009,11 @@ export default function App() {
           </button>
           <button
             type="button"
-            className={`tab-btn ${activeTab === "reports" ? "active" : ""}`}
-            onClick={() => setActiveTab("reports")}
+            className={`tab-btn ${activeTab === "recommendations" ? "active" : ""}`}
+            onClick={() => setActiveTab("recommendations")}
           >
-            <BarChart3 size={20} />
-            <span>Laporan</span>
+            <Sparkles size={20} />
+            <span>Rekomendasi</span>
           </button>
         </div>
       </nav>
@@ -1269,93 +1084,6 @@ export default function App() {
               </button>
               <button type="button" className="btn-primary" onClick={handleSaveBudget}>
                 Simpan Anggaran
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Excel Import Preview Modal */}
-      {importRows && (
-        <div className="modal-backdrop" onClick={() => setImportRows(null)}>
-          <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
-            <h3 style={{ marginTop: 0 }}>Pratinjau Impor Excel ({importRows.length} baris)</h3>
-            <div className="alert warn" style={{ fontSize: 12 }}>
-              Baris berisi <code>saving</code>, <code>tf bila</code>, atau{" "}
-              <code>tf candra</code> otomatis ditandai sebagai{" "}
-              <strong>Transfer Internal</strong> agar tidak menggandakan saldo. Anda
-              bisa mengganti jenisnya sebelum impor.
-            </div>
-            <div className="field">
-              <label>Pembayar default (jika kolom pembayar kosong)</label>
-              <select
-                className="input"
-                value={importPayerId}
-                onChange={(e) => setImportPayerId(e.target.value)}
-              >
-                {members.map((m) => (
-                  <option key={m.user_id} value={m.user_id}>
-                    {m.display_name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div style={{ maxHeight: 240, overflowY: "auto", marginTop: 12 }}>
-              {importRows.slice(0, 40).map((r, i) => (
-                <div
-                  key={`${r.rowIndex}-${i}`}
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    gap: 8,
-                    padding: "8px 0",
-                    borderBottom: "1px solid var(--border)",
-                    fontSize: 12,
-                  }}
-                >
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <strong>{r.categoryName}</strong> · {r.description}
-                    <div style={{ color: "var(--ink-tertiary)" }}>
-                      {r.transaction_date} · {formatIDR(r.amount)}
-                    </div>
-                  </div>
-                  <select
-                    className="chip"
-                    value={r.type}
-                    onChange={(e) => {
-                      const next = [...importRows];
-                      next[i] = { ...r, type: e.target.value as TransactionType };
-                      setImportRows(next);
-                    }}
-                  >
-                    <option value="expense">Expense</option>
-                    <option value="income">Income</option>
-                    <option value="transfer">Transfer</option>
-                  </select>
-                </div>
-              ))}
-              {importRows.length > 40 && (
-                <div style={{ fontSize: 11, color: "var(--ink-tertiary)", paddingTop: 6 }}>
-                  +{importRows.length - 40} baris lainnya akan ikut diimpor.
-                </div>
-              )}
-            </div>
-            <div style={{ display: "flex", gap: 10, marginTop: 14 }}>
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => setImportRows(null)}
-              >
-                Batal
-              </button>
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={importing}
-                onClick={handleConfirmImport}
-              >
-                {importing ? "Mengimpor..." : `Impor ${importRows.length} Transaksi`}
               </button>
             </div>
           </div>
