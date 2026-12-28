@@ -11,6 +11,8 @@ if ("serviceWorker" in navigator) {
     window.location.reload();
   });
 
+  navigator.serviceWorker.getRegistration().then((reg) => reg?.update());
+
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible") return;
     navigator.serviceWorker.getRegistration().then((reg) => reg?.update());

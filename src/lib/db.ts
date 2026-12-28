@@ -75,6 +75,10 @@ class RumahkuDatabase extends Dexie {
 
 export const db = new RumahkuDatabase();
 
+db.on("versionchange", () => {
+  db.close();
+});
+
 export async function getMeta(key: string): Promise<string | null> {
   const row = await db.meta.get(key);
   return row ? row.value : null;

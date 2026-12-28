@@ -545,23 +545,43 @@ export function RecommendationsTab({
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
+            gap: 8,
           }}
         >
           <div>
             <div style={{ fontSize: 14, fontWeight: 700 }}>{currentUserName}</div>
             <div style={{ fontSize: 12, color: "var(--ink-secondary)" }}>
-              {currentUserEmail}
+              {currentUserEmail} · v0.2.0
             </div>
           </div>
-          <button
-            type="button"
-            className="btn-danger"
-            onClick={onSignOut}
-            style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
-          >
-            <LogOut size={15} />
-            Keluar
-          </button>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={async () => {
+                if ("serviceWorker" in navigator) {
+                  const regs = await navigator.serviceWorker.getRegistrations();
+                  await Promise.all(regs.map((r) => r.unregister()));
+                }
+                if ("caches" in window) {
+                  const keys = await caches.keys();
+                  await Promise.all(keys.map((k) => caches.delete(k)));
+                }
+                window.location.reload();
+              }}
+            >
+              Update App
+            </button>
+            <button
+              type="button"
+              className="btn-danger"
+              onClick={onSignOut}
+              style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+            >
+              <LogOut size={15} />
+              Keluar
+            </button>
+          </div>
         </div>
       </div>
     </>
