@@ -1,4 +1,10 @@
-import type { AnnualSavingPlan, Budget, Category, Transaction } from "../domain";
+import type {
+  AnnualSavingPlan,
+  AnnualSavingUse,
+  Budget,
+  Category,
+  Transaction,
+} from "../domain";
 import { formatIDR } from "../money";
 import { computeAnnualSavingSummary, isSavingCategoryName } from "./annualPlan";
 import { activeTransactions, getMonthKey } from "./finance";
@@ -106,6 +112,7 @@ export function analyzeMonthRecommendations(
   totalIncome: number,
   totalExpense: number,
   annualPlans: AnnualSavingPlan[] = [],
+  annualUses: AnnualSavingUse[] = [],
   referenceDate = new Date()
 ): RecommendationAnalysis {
   const metrics = getMonthDayMetrics(monthKey, referenceDate);
@@ -226,6 +233,7 @@ export function analyzeMonthRecommendations(
   const annualSummary = computeAnnualSavingSummary(
     selectedYear,
     annualPlans,
+    annualUses,
     transactions,
     categories
   );
@@ -369,11 +377,13 @@ function buildInsights(params: {
 
   if (annualSummary.shortfalls.length > 0) {
     const first = annualSummary.shortfalls[0];
+    const needContext =
+      first.useTitles.length > 0 ? ` (${first.useTitles.join(", ")})` : "";
     insights.push({
       id: `annual-shortfall-${first.month}`,
       tone: "saving",
       tag: `Rencana Tahunan · Defisit ${first.monthLabel}`,
-      message: `Rencana pemakaian tabungan di bulan ${first.monthLabel} masih kurang ${formatIDR(
+      message: `Keperluan di bulan ${first.monthLabel}${needContext} membuat tabungan kurang ${formatIDR(
         first.deficit
       )}. Tambah setoran pos Savings sekitar ${formatIDR(
         first.extraPerMonthNeeded

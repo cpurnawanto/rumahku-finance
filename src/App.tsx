@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import type {
   AnnualSavingPlan,
+  AnnualSavingUse,
   Budget,
   Category,
   Household,
@@ -30,6 +31,7 @@ import type {
 import { formatIDR } from "./money";
 import { AnnualPlanView } from "./components/AnnualPlanView";
 import { AuthScreen } from "./components/AuthScreen";
+import { CurrencyInput } from "./components/CurrencyInput";
 import { RecommendationsTab } from "./components/RecommendationsTab";
 import { TransactionModal } from "./components/TransactionModal";
 import { db } from "./lib/db";
@@ -59,10 +61,12 @@ import {
   resolveConflictUseLocal,
   resolveConflictUseServer,
   saveAnnualSavingPlanLocal,
+  saveAnnualSavingUseLocal,
   saveBudgetLocal,
   saveMonthlyBalanceLocal,
   saveTransactionLocal,
   seedDecember2026Defaults,
+  softDeleteAnnualSavingUseLocal,
   softDeleteTransactionLocal,
 } from "./lib/sync";
 
@@ -81,6 +85,7 @@ export default function App() {
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [monthlyBalances, setMonthlyBalances] = useState<MonthlyBalance[]>([]);
   const [annualPlans, setAnnualPlans] = useState<AnnualSavingPlan[]>([]);
+  const [annualUses, setAnnualUses] = useState<AnnualSavingUse[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [conflicts, setConflicts] = useState<SyncConflict[]>([]);
   const [queueCount, setQueueCount] = useState(0);
@@ -100,19 +105,20 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState("");
 
   const [editingBalance, setEditingBalance] = useState(false);
-  const [balanceInput, setBalanceInput] = useState("");
+  const [balanceAmount, setBalanceAmount] = useState(0);
 
   const [editingBudgetCat, setEditingBudgetCat] = useState<Category | null>(null);
-  const [budgetInput, setBudgetInput] = useState("");
+  const [budgetAmount, setBudgetAmount] = useState(0);
 
   const [newCategoryName, setNewCategoryName] = useState("");
 
   const reloadLocal = useCallback(async (householdId: string) => {
-    const [cats, buds, bals, plans, txs, confs, pendingQueue] = await Promise.all([
+    const [cats, buds, bals, plans, uses, txs, confs, pendingQueue] = await Promise.all([
       db.categories.where("household_id").equals(householdId).sortBy("sort_order"),
       db.budgets.where("household_id").equals(householdId).toArray(),
       db.monthlyBalances.where("household_id").equals(householdId).toArray(),
       db.annualSavingPlans.where("household_id").equals(householdId).toArray(),
+      db.annualSavingUses.where("household_id").equals(householdId).toArray(),
       db.transactions.where("household_id").equals(householdId).toArray(),
       db.conflicts.toArray(),
       db.syncQueue.where("household_id").equals(householdId).count(),
@@ -127,6 +133,7 @@ export default function App() {
     setBudgets(buds);
     setMonthlyBalances(bals);
     setAnnualPlans(plans);
+    setAnnualUses(uses);
     setTransactions(txs);
     setConflicts(confs);
     setQueueCount(pendingQueue);
@@ -239,6 +246,30 @@ export default function App() {
           event: "*",
           schema: "public",
           table: "monthly_balances",
+          filter: `household_id=eq.${hhId}`,
+        },
+        () => {
+          pullHouseholdData(hhId).then(() => reloadLocal(hhId));
+        }
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "annual_saving_plans",
+          filter: `household_id=eq.${hhId}`,
+        },
+        () => {
+          pullHouseholdData(hhId).then(() => reloadLocal(hhId));
+        }
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "annual_saving_uses",
           filter: `household_id=eq.${hhId}`,
         },
         () => {
@@ -438,9 +469,8 @@ export default function App() {
 
   async function handleSaveOpeningBalance() {
     if (!household) return;
-    const val = Math.round(Number(balanceInput.replace(/[^\d-]/g, "")) || 0);
     const existing = monthlyBalances.find((b) => b.month === selectedMonth);
-    await saveMonthlyBalanceLocal(household.id, selectedMonth, val, existing);
+    await saveMonthlyBalanceLocal(household.id, selectedMonth, balanceAmount, existing);
     setEditingBalance(false);
     await reloadLocal(household.id);
     if (navigator.onLine) await syncNow(household.id);
@@ -448,7 +478,6 @@ export default function App() {
 
   async function handleSaveBudget() {
     if (!household || !editingBudgetCat) return;
-    const val = Math.max(0, Math.round(Number(budgetInput.replace(/[^\d]/g, "")) || 0));
     const existing = budgets.find(
       (b) => b.month === selectedMonth && b.category_id === editingBudgetCat.id
     );
@@ -456,7 +485,7 @@ export default function App() {
       household.id,
       editingBudgetCat.id,
       selectedMonth,
-      val,
+      budgetAmount,
       existing
     );
     setEditingBudgetCat(null);
@@ -481,7 +510,6 @@ export default function App() {
     year: number,
     month: number,
     plannedSave: number,
-    plannedUse: number,
     note: string,
     existing?: AnnualSavingPlan
   ) {
@@ -491,10 +519,37 @@ export default function App() {
       year,
       month,
       plannedSave,
-      plannedUse,
+      0,
       note,
       existing
     );
+    await reloadLocal(household.id);
+    if (navigator.onLine) await syncNow(household.id);
+  }
+
+  async function handleSaveAnnualUse(
+    title: string,
+    targetDate: string,
+    amount: number,
+    notes: string,
+    existing?: AnnualSavingUse | null
+  ) {
+    if (!household) return;
+    await saveAnnualSavingUseLocal(
+      household.id,
+      title,
+      targetDate,
+      amount,
+      notes,
+      existing
+    );
+    await reloadLocal(household.id);
+    if (navigator.onLine) await syncNow(household.id);
+  }
+
+  async function handleDeleteAnnualUse(item: AnnualSavingUse) {
+    if (!household) return;
+    await softDeleteAnnualSavingUseLocal(item);
     await reloadLocal(household.id);
     if (navigator.onLine) await syncNow(household.id);
   }
@@ -704,7 +759,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  setBalanceInput(String(monthSummary.openingBalance));
+                  setBalanceAmount(monthSummary.openingBalance);
                   setEditingBalance(true);
                 }}
                 style={{
@@ -969,7 +1024,7 @@ export default function App() {
                       }}
                       onClick={() => {
                         setEditingBudgetCat(cat);
-                        setBudgetInput(String(planned));
+                        setBudgetAmount(planned);
                       }}
                     >
                       <div
@@ -1002,10 +1057,13 @@ export default function App() {
             <AnnualPlanView
               year={selectedYear}
               plans={annualPlans}
+              uses={annualUses}
               transactions={transactions}
               categories={categories}
               onYearChange={setSelectedYear}
               onSaveMonthPlan={handleSaveAnnualPlan}
+              onSaveUse={handleSaveAnnualUse}
+              onDeleteUse={handleDeleteAnnualUse}
             />
           )}
         </>
@@ -1018,6 +1076,7 @@ export default function App() {
           categories={categories}
           budgets={budgets}
           annualPlans={annualPlans}
+          annualUses={annualUses}
           totalIncome={monthSummary.totalIncome}
           totalExpense={monthSummary.totalExpense}
           currentUserName={currentUserName}
@@ -1025,7 +1084,7 @@ export default function App() {
           onGoToBudgets={() => setActiveTab("budgets")}
           onEditBudgetCategory={(cat, currentPlanned) => {
             setEditingBudgetCat(cat);
-            setBudgetInput(String(currentPlanned));
+            setBudgetAmount(currentPlanned);
           }}
           onSignOut={() => supabase.auth.signOut()}
         />
@@ -1099,11 +1158,12 @@ export default function App() {
             <h3 style={{ marginTop: 0 }}>
               Saldo Awal {formatMonthLabel(selectedMonth)}
             </h3>
-            <input
-              className="input tabular"
-              inputMode="numeric"
-              value={balanceInput}
-              onChange={(e) => setBalanceInput(e.target.value.replace(/[^\d-]/g, ""))}
+            <CurrencyInput
+              value={balanceAmount}
+              onChange={setBalanceAmount}
+              allowNegative
+              showZero
+              placeholder="0"
             />
             <div style={{ display: "flex", gap: 10, marginTop: 14 }}>
               <button
@@ -1130,11 +1190,11 @@ export default function App() {
         <div className="modal-backdrop" onClick={() => setEditingBudgetCat(null)}>
           <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
             <h3 style={{ marginTop: 0 }}>Anggaran {editingBudgetCat.name}</h3>
-            <input
-              className="input tabular"
-              inputMode="numeric"
-              value={budgetInput}
-              onChange={(e) => setBudgetInput(e.target.value.replace(/[^\d]/g, ""))}
+            <CurrencyInput
+              value={budgetAmount}
+              onChange={setBudgetAmount}
+              showZero
+              placeholder="0"
             />
             <div style={{ display: "flex", gap: 10, marginTop: 14 }}>
               <button

@@ -538,6 +538,25 @@ textarea {
   background: var(--surface);
 }
 
+.currency-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.currency-prefix {
+  position: absolute;
+  left: 13px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  pointer-events: none;
+}
+
+.currency-input {
+  padding-left: 38px;
+}
+
 .btn-primary {
   width: 100%;
   border: none;

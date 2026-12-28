@@ -9,6 +9,7 @@ import type {
 } from "../domain";
 import { formatIDR } from "../money";
 import { todayISO } from "../lib/finance";
+import { CurrencyInput } from "./CurrencyInput";
 
 interface TransactionModalProps {
   open: boolean;
@@ -32,7 +33,7 @@ export function TransactionModal({
   onDelete,
 }: TransactionModalProps) {
   const [type, setType] = useState<TransactionType>("expense");
-  const [amountInput, setAmountInput] = useState("");
+  const [numericAmount, setNumericAmount] = useState(0);
   const [transactionDate, setTransactionDate] = useState(todayISO());
   const [categoryId, setCategoryId] = useState<string>("");
   const [description, setDescription] = useState("");
@@ -47,14 +48,14 @@ export function TransactionModal({
     if (!open) return;
     if (editing) {
       setType(editing.type);
-      setAmountInput(String(editing.amount));
+      setNumericAmount(editing.amount);
       setTransactionDate(editing.transaction_date);
       setCategoryId(editing.category_id ?? "");
       setDescription(editing.description);
       setPaidBy(editing.paid_by);
     } else {
       setType("expense");
-      setAmountInput("");
+      setNumericAmount(0);
       setTransactionDate(todayISO());
       const firstExpense = categories.find((c) => c.is_active && c.type === "expense");
       setCategoryId(firstExpense?.id ?? "");
@@ -65,10 +66,6 @@ export function TransactionModal({
 
   if (!open) return null;
 
-  const numericAmount = Math.max(
-    0,
-    Math.round(Number(amountInput.replace(/[^\d]/g, "")) || 0)
-  );
   const currentUserName =
     members.find((m) => m.user_id === currentUserId)?.display_name ?? "Anda";
 
@@ -85,7 +82,7 @@ export function TransactionModal({
   }
 
   function addQuickAmount(delta: number) {
-    setAmountInput(String(numericAmount + delta));
+    setNumericAmount((prev) => prev + delta);
   }
 
   async function handleSubmit(e: FormEvent) {
@@ -188,14 +185,12 @@ export function TransactionModal({
 
           <div className="field">
             <label>Nominal (Rupiah)</label>
-            <input
-              className="input tabular"
-              inputMode="numeric"
+            <CurrencyInput
+              value={numericAmount}
+              onChange={setNumericAmount}
               required
-              placeholder="Contoh: 150000"
+              placeholder="Contoh: 150.000"
               style={{ fontSize: 22, fontWeight: 700 }}
-              value={amountInput}
-              onChange={(e) => setAmountInput(e.target.value.replace(/[^\d]/g, ""))}
             />
             <div
               style={{

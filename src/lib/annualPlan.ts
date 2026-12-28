@@ -1,5 +1,12 @@
-import type { AnnualSavingPlan, Category, Transaction } from "../domain";
+import type {
+  AnnualSavingPlan,
+  AnnualSavingUse,
+  Category,
+  Transaction,
+} from "../domain";
 import { activeTransactions } from "./finance";
+
+export const DEFAULT_MONTHLY_SAVING_TARGET = 5_000_000;
 
 export const SHORT_MONTHS_ID = [
   "Jan",
@@ -36,7 +43,9 @@ export interface AnnualMonthRow {
   label: string;
   shortLabel: string;
   plannedSave: number;
+  isDefaultSave: boolean;
   plannedUse: number;
+  uses: AnnualSavingUse[];
   note: string;
   actualSave: number;
   actualUse: number;
@@ -50,7 +59,7 @@ export interface AnnualShortfall {
   monthLabel: string;
   deficit: number;
   extraPerMonthNeeded: number;
-  note: string;
+  useTitles: string[];
 }
 
 export interface AnnualPlanSummary {
@@ -63,6 +72,7 @@ export interface AnnualPlanSummary {
   totalActualUse: number;
   projectedYearEndBalance: number;
   months: AnnualMonthRow[];
+  usesForYear: AnnualSavingUse[];
   shortfalls: AnnualShortfall[];
   lowestProjectedBalance: number;
 }
@@ -74,6 +84,7 @@ export function isSavingCategoryName(name: string): boolean {
 export function computeAnnualSavingSummary(
   year: number,
   plans: AnnualSavingPlan[],
+  uses: AnnualSavingUse[],
   transactions: Transaction[],
   categories: Category[]
 ): AnnualPlanSummary {
@@ -84,6 +95,20 @@ export function computeAnnualSavingSummary(
   const planByMonth = new Map<number, AnnualSavingPlan>();
   for (const p of yearPlans) {
     if (p.month >= 1 && p.month <= 12) planByMonth.set(p.month, p);
+  }
+
+  const usesForYear = uses
+    .filter((u) => !u.deleted_at && Number(u.target_date.slice(0, 4)) === year)
+    .slice()
+    .sort((a, b) => a.target_date.localeCompare(b.target_date));
+
+  const usesByMonth = new Map<number, AnnualSavingUse[]>();
+  for (const u of usesForYear) {
+    const m = Number(u.target_date.slice(5, 7));
+    if (m < 1 || m > 12) continue;
+    const list = usesByMonth.get(m) ?? [];
+    list.push(u);
+    usesByMonth.set(m, list);
   }
 
   const savingExpenseCatIds = new Set(
@@ -130,8 +155,10 @@ export function computeAnnualSavingSummary(
 
   for (let m = 1; m <= 12; m++) {
     const rec = planByMonth.get(m);
-    const plannedSave = rec?.planned_save ?? 0;
-    const plannedUse = rec?.planned_use ?? 0;
+    const isDefaultSave = !rec;
+    const plannedSave = rec ? rec.planned_save : DEFAULT_MONTHLY_SAVING_TARGET;
+    const monthUses = usesByMonth.get(m) ?? [];
+    const plannedUse = monthUses.reduce((sum, u) => sum + u.amount, 0);
     const note = rec?.note ?? "";
     const actualSave = actualSaveByMonth[m];
     const actualUse = actualUseByMonth[m];
@@ -155,7 +182,7 @@ export function computeAnnualSavingSummary(
         monthLabel: FULL_MONTHS_ID[m - 1],
         deficit,
         extraPerMonthNeeded: Math.ceil(deficit / m),
-        note,
+        useTitles: monthUses.map((u) => u.title),
       });
     }
 
@@ -164,7 +191,9 @@ export function computeAnnualSavingSummary(
       label: FULL_MONTHS_ID[m - 1],
       shortLabel: SHORT_MONTHS_ID[m - 1],
       plannedSave,
+      isDefaultSave,
       plannedUse,
+      uses: monthUses,
       note,
       actualSave,
       actualUse,
@@ -184,6 +213,7 @@ export function computeAnnualSavingSummary(
     totalActualUse,
     projectedYearEndBalance: runningPlanned,
     months,
+    usesForYear,
     shortfalls,
     lowestProjectedBalance,
   };

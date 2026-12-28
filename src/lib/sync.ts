@@ -1,5 +1,6 @@
 import type {
   AnnualSavingPlan,
+  AnnualSavingUse,
   Budget,
   Category,
   CategoryType,
@@ -277,6 +278,82 @@ export async function saveAnnualSavingPlanLocal(
   return record;
 }
 
+export async function saveAnnualSavingUseLocal(
+  householdId: string,
+  title: string,
+  targetDate: string,
+  amount: number,
+  notes: string,
+  existing?: AnnualSavingUse | null
+): Promise<AnnualSavingUse> {
+  const timestamp = nowISO();
+  const record: AnnualSavingUse = {
+    id: existing?.id ?? crypto.randomUUID(),
+    household_id: householdId,
+    title: title.trim(),
+    target_date: targetDate,
+    amount: Math.max(1, Math.round(amount)),
+    notes: notes.trim(),
+    deleted_at: null,
+    updated_at: timestamp,
+  };
+
+  await db.annualSavingUses.put(record);
+  await db.syncQueue.add({
+    entity: "annual_saving_use",
+    action: "upsert",
+    record_id: record.id,
+    household_id: householdId,
+    client_mutation_id: crypto.randomUUID(),
+    payload: {
+      id: record.id,
+      household_id: record.household_id,
+      title: record.title,
+      target_date: record.target_date,
+      amount: record.amount,
+      notes: record.notes,
+      deleted_at: null,
+    },
+    created_at: timestamp,
+    retries: 0,
+    last_error: null,
+  });
+
+  return record;
+}
+
+export async function softDeleteAnnualSavingUseLocal(
+  item: AnnualSavingUse
+): Promise<void> {
+  const timestamp = nowISO();
+  const updated: AnnualSavingUse = {
+    ...item,
+    deleted_at: timestamp,
+    updated_at: timestamp,
+  };
+
+  await db.annualSavingUses.put(updated);
+  await db.syncQueue.add({
+    entity: "annual_saving_use",
+    action: "upsert",
+    record_id: updated.id,
+    household_id: updated.household_id,
+    client_mutation_id: crypto.randomUUID(),
+    payload: {
+      id: updated.id,
+      household_id: updated.household_id,
+      title: updated.title,
+      target_date: updated.target_date,
+      amount: updated.amount,
+      notes: updated.notes,
+      deleted_at: timestamp,
+    },
+    created_at: timestamp,
+    retries: 0,
+    last_error: null,
+  });
+}
+
 export async function resolveConflictUseLocal(conflictId: string): Promise<void> {
   const conflict = await db.conflicts.get(conflictId);
   if (!conflict) return;
@@ -410,6 +487,17 @@ async function processQueueItem(item: SyncQueueItem): Promise<"synced" | "confli
     return "synced";
   }
 
+  if (item.entity === "annual_saving_use") {
+    const { data, error } = await supabase
+      .from("annual_saving_uses")
+      .upsert(item.payload, { onConflict: "id" })
+      .select("*")
+      .single();
+    if (error) throw error;
+    await db.annualSavingUses.put(data as AnnualSavingUse);
+    return "synced";
+  }
+
   return "synced";
 }
 
@@ -532,7 +620,7 @@ export async function fetchMyHousehold(userId: string): Promise<HouseholdBootstr
 export async function pullHouseholdData(householdId: string): Promise<void> {
   if (!isSupabaseConfigured || !navigator.onLine) return;
 
-  const [catRes, budRes, balRes, txRes, planRes] = await Promise.all([
+  const [catRes, budRes, balRes, txRes, planRes, useRes] = await Promise.all([
     supabase
       .from("categories")
       .select("*")
@@ -546,17 +634,27 @@ export async function pullHouseholdData(householdId: string): Promise<void> {
       .eq("household_id", householdId)
       .order("transaction_date", { ascending: false }),
     supabase.from("annual_saving_plans").select("*").eq("household_id", householdId),
+    supabase
+      .from("annual_saving_uses")
+      .select("*")
+      .eq("household_id", householdId)
+      .order("target_date", { ascending: true }),
   ]);
 
   if (catRes.error) throw catRes.error;
   if (budRes.error) throw budRes.error;
   if (balRes.error) throw balRes.error;
   if (txRes.error) throw txRes.error;
-  // Ignore missing table error if 003_annual_saving_plans.sql has not been applied yet
+  // Ignore missing table error if optional annual plan/use migrations are not applied yet
   const planMissingTable =
     planRes.error &&
     (planRes.error.code === "42P01" || planRes.error.code === "PGRST205");
   if (planRes.error && !planMissingTable) throw planRes.error;
+
+  const useMissingTable =
+    useRes.error &&
+    (useRes.error.code === "42P01" || useRes.error.code === "PGRST205");
+  if (useRes.error && !useMissingTable) throw useRes.error;
 
   const pendingOrFailed = await db.transactions
     .where("household_id")
@@ -567,7 +665,14 @@ export async function pullHouseholdData(householdId: string): Promise<void> {
 
   await db.transaction(
     "rw",
-    [db.categories, db.budgets, db.monthlyBalances, db.transactions, db.annualSavingPlans],
+    [
+      db.categories,
+      db.budgets,
+      db.monthlyBalances,
+      db.transactions,
+      db.annualSavingPlans,
+      db.annualSavingUses,
+    ],
     async () => {
       await db.categories.where("household_id").equals(householdId).delete();
       if (catRes.data?.length) await db.categories.bulkPut(catRes.data as Category[]);
@@ -584,6 +689,13 @@ export async function pullHouseholdData(householdId: string): Promise<void> {
         await db.annualSavingPlans.where("household_id").equals(householdId).delete();
         if (planRes.data?.length) {
           await db.annualSavingPlans.bulkPut(planRes.data as AnnualSavingPlan[]);
+        }
+      }
+
+      if (!useMissingTable) {
+        await db.annualSavingUses.where("household_id").equals(householdId).delete();
+        if (useRes.data?.length) {
+          await db.annualSavingUses.bulkPut(useRes.data as AnnualSavingUse[]);
         }
       }
 

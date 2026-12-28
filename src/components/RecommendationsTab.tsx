@@ -9,7 +9,13 @@ import {
   Sparkles,
   TrendingUp,
 } from "lucide-react";
-import type { AnnualSavingPlan, Budget, Category, Transaction } from "../domain";
+import type {
+  AnnualSavingPlan,
+  AnnualSavingUse,
+  Budget,
+  Category,
+  Transaction,
+} from "../domain";
 import { formatIDR } from "../money";
 import { formatMonthLabel } from "../lib/finance";
 import {
@@ -24,6 +30,7 @@ interface RecommendationsTabProps {
   categories: Category[];
   budgets: Budget[];
   annualPlans: AnnualSavingPlan[];
+  annualUses: AnnualSavingUse[];
   totalIncome: number;
   totalExpense: number;
   currentUserName: string;
@@ -52,6 +59,7 @@ export function RecommendationsTab({
   categories,
   budgets,
   annualPlans,
+  annualUses,
   totalIncome,
   totalExpense,
   currentUserName,
@@ -69,9 +77,19 @@ export function RecommendationsTab({
         budgets,
         totalIncome,
         totalExpense,
-        annualPlans
+        annualPlans,
+        annualUses
       ),
-    [selectedMonth, transactions, categories, budgets, totalIncome, totalExpense, annualPlans]
+    [
+      selectedMonth,
+      transactions,
+      categories,
+      budgets,
+      totalIncome,
+      totalExpense,
+      annualPlans,
+      annualUses,
+    ]
   );
 
   const [chartFilter, setChartFilter] = useState<ChartFilter>("all");
@@ -551,7 +569,7 @@ export function RecommendationsTab({
           <div>
             <div style={{ fontSize: 14, fontWeight: 700 }}>{currentUserName}</div>
             <div style={{ fontSize: 12, color: "var(--ink-secondary)" }}>
-              {currentUserEmail} · v0.2.0
+              {currentUserEmail} · v0.2.1
             </div>
           </div>
           <div style={{ display: "flex", gap: 8 }}>

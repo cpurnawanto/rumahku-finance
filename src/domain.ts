@@ -93,3 +93,14 @@ export interface AnnualSavingPlan {
   note: string;
   updated_at?: string;
 }
+
+export interface AnnualSavingUse {
+  id: string;
+  household_id: string;
+  title: string; // e.g. "Aqiqah anak", "Liburan ke Jawa"
+  target_date: string; // YYYY-MM-DD
+  amount: number; // integer rupiah
+  notes: string;
+  deleted_at: string | null;
+  updated_at?: string;
+}

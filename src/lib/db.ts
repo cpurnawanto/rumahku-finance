@@ -1,6 +1,7 @@
 import Dexie, { type Table } from "dexie";
 import type {
   AnnualSavingPlan,
+  AnnualSavingUse,
   Budget,
   Category,
   HouseholdMember,
@@ -14,7 +15,8 @@ export type QueueEntity =
   | "budget"
   | "monthly_balance"
   | "category"
-  | "annual_saving_plan";
+  | "annual_saving_plan"
+  | "annual_saving_use";
 export type QueueAction = "upsert" | "delete";
 
 export interface SyncQueueItem {
@@ -42,6 +44,7 @@ class RumahkuDatabase extends Dexie {
   budgets!: Table<Budget, string>;
   monthlyBalances!: Table<MonthlyBalance, string>;
   annualSavingPlans!: Table<AnnualSavingPlan, string>;
+  annualSavingUses!: Table<AnnualSavingUse, string>;
   members!: Table<HouseholdMember, string>;
   syncQueue!: Table<SyncQueueItem, number>;
   conflicts!: Table<SyncConflict, string>;
@@ -65,6 +68,18 @@ class RumahkuDatabase extends Dexie {
       budgets: "id, household_id, month, category_id",
       monthlyBalances: "id, household_id, month",
       annualSavingPlans: "id, household_id, year, month",
+      members: "user_id, household_id",
+      syncQueue: "++seq, entity, record_id, household_id, created_at",
+      conflicts: "id, transaction_id, detected_at",
+      meta: "key",
+    });
+    this.version(3).stores({
+      transactions: "id, household_id, transaction_date, category_id, paid_by, sync_status, deleted_at",
+      categories: "id, household_id, type, name",
+      budgets: "id, household_id, month, category_id",
+      monthlyBalances: "id, household_id, month",
+      annualSavingPlans: "id, household_id, year, month",
+      annualSavingUses: "id, household_id, target_date, deleted_at",
       members: "user_id, household_id",
       syncQueue: "++seq, entity, record_id, household_id, created_at",
       conflicts: "id, transaction_id, detected_at",
