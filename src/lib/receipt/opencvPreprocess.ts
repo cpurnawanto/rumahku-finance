@@ -1,26 +1,13 @@
-export class ReceiptImageError extends Error {
-  readonly code: "blurry" | "cropped" | "invalid";
+import {
+  encodeCanvasWithWebPFallback,
+  normalizeQuality,
+  ReceiptImageError,
+  type CanvasAdapter,
+  type PreprocessedReceiptResult,
+} from "./preprocessCore";
 
-  constructor(code: "blurry" | "cropped" | "invalid", message: string) {
-    super(message);
-    this.name = "ReceiptImageError";
-    this.code = code;
-  }
-}
-
-export interface PreprocessedReceiptImage {
-  base64: string;
-  mimeType: "image/jpeg";
-  previewDataUrl: string;
-  width: number;
-  height: number;
-  metrics: {
-    exifOrientation: number;
-    perspectiveCorrected: boolean;
-    deskewAngleDeg: number;
-    laplacianVariance: number;
-  };
-}
+export { ReceiptImageError };
+export type PreprocessedReceiptImage = PreprocessedReceiptResult;
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type CvInstance = any;
@@ -299,21 +286,60 @@ function estimateDeskewAngle(cv: CvInstance, grayMat: CvInstance): number {
 export interface OpenCVPreprocessOptions {
   maxInputDim?: number;
   maxOutputWidth?: number;
+  quality?: number;
   jpegQuality?: number;
   enablePerspectiveCrop?: boolean;
+  enableDeskew?: boolean;
+  enableClahe?: boolean;
+  preferWebP?: boolean;
 }
 
+const htmlCanvasAdapter: CanvasAdapter<HTMLCanvasElement> = {
+  createCanvas(width: number, height: number): HTMLCanvasElement {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    return canvas;
+  },
+  encodeBlob(
+    canvas: HTMLCanvasElement,
+    mimeType: string,
+    quality: number
+  ): Promise<Blob | null> {
+    return new Promise((resolve) => {
+      if (typeof canvas.toBlob !== "function") {
+        resolve(null);
+        return;
+      }
+      try {
+        canvas.toBlob((blob) => resolve(blob), mimeType, quality);
+      } catch {
+        resolve(null);
+      }
+    });
+  },
+};
+
 export async function preprocessReceiptWithOpenCV(
-  file: File,
+  file: Blob,
   opts: OpenCVPreprocessOptions = {}
 ): Promise<PreprocessedReceiptImage> {
-  const maxDim = opts.maxInputDim ?? 1100;
-  const maxOutW = opts.maxOutputWidth ?? 896;
-  const jpegQuality = opts.jpegQuality ?? 0.78;
+  const startedAtMs = performance.now();
+  const maxDim = opts.maxInputDim ?? 1600;
+  const maxOutW = opts.maxOutputWidth ?? 1000;
+  const quality = normalizeQuality(opts.quality ?? opts.jpegQuality ?? 0.8);
   const enablePerspectiveCrop = opts.enablePerspectiveCrop ?? true;
+  const enableDeskew = opts.enableDeskew ?? true;
+  const enableClahe = opts.enableClahe ?? true;
+  const preferWebP = opts.preferWebP ?? true;
 
-  const exifOrientation = await readExifOrientation(file);
-  const uprightCanvas = await loadImageUprightCanvas(file, exifOrientation, maxDim);
+  const exifOrientation =
+    file instanceof File ? await readExifOrientation(file) : 1;
+  const uprightCanvas = await loadImageUprightCanvas(
+    file as File,
+    exifOrientation,
+    maxDim
+  );
 
   if (uprightCanvas.width < 220 || uprightCanvas.height < 220) {
     throw new ReceiptImageError(
@@ -480,7 +506,7 @@ export async function preprocessReceiptWithOpenCV(
       }
 
       // 4. Deskew subtle tilt
-      deskewAngleDeg = estimateDeskewAngle(cv, checkMat);
+      deskewAngleDeg = enableDeskew ? estimateDeskewAngle(cv, checkMat) : 0;
       if (deskewAngleDeg !== 0) {
         const center = new cv.Point(working.cols / 2, working.rows / 2);
         const rotM = cv.getRotationMatrix2D(center, deskewAngleDeg, 1.0);
@@ -498,39 +524,42 @@ export async function preprocessReceiptWithOpenCV(
         working = rotatedMat;
       }
 
-      // 5. Gentle CLAHE contrast enhancement on Lab L-channel (NO aggressive binarization)
-      const rgb = new cv.Mat();
-      const lab = new cv.Mat();
-      const channels = new cv.MatVector();
-      const clahe = new cv.CLAHE(2.0, new cv.Size(8, 8));
-      const enhancedL = new cv.Mat();
-      try {
-        cv.cvtColor(working, rgb, cv.COLOR_RGBA2RGB, 0);
-        cv.cvtColor(rgb, lab, cv.COLOR_RGB2Lab, 0);
-        cv.split(lab, channels);
-        const lChannel = channels.get(0);
-        clahe.apply(lChannel, enhancedL);
-        channels.set(0, enhancedL);
-        cv.merge(channels, lab);
-        cv.cvtColor(lab, rgb, cv.COLOR_Lab2RGB, 0);
-        finalRgb = new cv.Mat();
-        cv.cvtColor(rgb, finalRgb, cv.COLOR_RGB2RGBA, 0);
-        lChannel.delete();
-      } finally {
-        rgb.delete();
-        lab.delete();
-        channels.delete();
-        clahe.delete();
-        enhancedL.delete();
+      // 5. Optional gentle CLAHE contrast enhancement on Lab L-channel (NO aggressive binarization)
+      if (enableClahe) {
+        const rgb = new cv.Mat();
+        const lab = new cv.Mat();
+        const channels = new cv.MatVector();
+        const clahe = new cv.CLAHE(2.0, new cv.Size(8, 8));
+        const enhancedL = new cv.Mat();
+        try {
+          cv.cvtColor(working, rgb, cv.COLOR_RGBA2RGB, 0);
+          cv.cvtColor(rgb, lab, cv.COLOR_RGB2Lab, 0);
+          cv.split(lab, channels);
+          const lChannel = channels.get(0);
+          clahe.apply(lChannel, enhancedL);
+          channels.set(0, enhancedL);
+          cv.merge(channels, lab);
+          cv.cvtColor(lab, rgb, cv.COLOR_Lab2RGB, 0);
+          finalRgb = new cv.Mat();
+          cv.cvtColor(rgb, finalRgb, cv.COLOR_RGB2RGBA, 0);
+          lChannel.delete();
+        } finally {
+          rgb.delete();
+          lab.delete();
+          channels.delete();
+          clahe.delete();
+          enhancedL.delete();
+        }
       }
 
-      // Resize final output to maxOutW for fast upload & balanced vision tokens
+      const outputSource = finalRgb ?? working;
+      // Resize strictly by width without EVER upscaling smaller images
       const outCanvas = document.createElement("canvas");
-      if (finalRgb.cols > maxOutW) {
-        const outH = Math.round((finalRgb.rows * maxOutW) / finalRgb.cols);
+      if (outputSource.cols > maxOutW) {
+        const outH = Math.round((outputSource.rows * maxOutW) / outputSource.cols);
         const resizedOut = new cv.Mat();
         cv.resize(
-          finalRgb,
+          outputSource,
           resizedOut,
           new cv.Size(maxOutW, outH),
           0,
@@ -540,23 +569,34 @@ export async function preprocessReceiptWithOpenCV(
         cv.imshow(outCanvas, resizedOut);
         resizedOut.delete();
       } else {
-        cv.imshow(outCanvas, finalRgb);
+        cv.imshow(outCanvas, outputSource);
       }
 
-      const previewDataUrl = outCanvas.toDataURL("image/jpeg", jpegQuality);
-      const base64 = previewDataUrl.replace(/^data:image\/jpeg;base64,/, "");
+      const encoded = await encodeCanvasWithWebPFallback(
+        outCanvas,
+        htmlCanvasAdapter,
+        quality,
+        preferWebP
+      );
 
       return {
-        base64,
-        mimeType: "image/jpeg",
-        previewDataUrl,
+        blob: encoded.blob,
+        mimeType: encoded.mimeType,
         width: outCanvas.width,
         height: outCanvas.height,
+        originalWidth: src.cols,
+        originalHeight: src.rows,
+        originalBytes: file.size,
+        outputBytes: encoded.blob.size,
+        preprocessMs: Math.max(1, Math.round(performance.now() - startedAtMs)),
+        usedWorker: false,
+        usedFallbackPath: true,
         metrics: {
-          exifOrientation,
+          cropped: perspectiveCorrected,
+          claheApplied: enableClahe,
           perspectiveCorrected,
           deskewAngleDeg: Number(deskewAngleDeg.toFixed(2)),
-          laplacianVariance: Number(laplacianVariance.toFixed(1)),
+          webpSupported: encoded.webpSupported,
         },
       };
     } finally {

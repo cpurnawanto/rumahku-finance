@@ -204,18 +204,10 @@ export default function App() {
     }
   }, [session, reloadLocal, syncNow]);
 
+  // Load household after session
   useEffect(() => {
     loadHousehold();
   }, [loadHousehold]);
-
-  // Warm up OpenCV WASM quietly during idle time so receipt scanning feels instant
-  useEffect(() => {
-    if (!household) return;
-    const timer = setTimeout(() => {
-      import("./lib/receipt/opencvPreprocess").then((m) => m.warmUpOpenCV());
-    }, 1800);
-    return () => clearTimeout(timer);
-  }, [household]);
 
   // Online/offline listeners
   useEffect(() => {

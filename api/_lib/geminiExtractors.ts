@@ -1,3 +1,4 @@
+import { notifyDeveloperModelError } from "./devAlert.js";
 import {
   sanitizeExtractedReceipt,
   type ExtractedReceipt,
@@ -8,10 +9,11 @@ import {
 } from "./receiptCore.js";
 
 const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
-const FALLBACK_GEMINI_MODELS = ["gemini-2.5-flash-lite", "gemini-2.5-flash"];
+const DEFAULT_FALLBACK_MODEL = "gemini-3.1-flash-lite";
 
-const DEFAULT_TOTAL_TIMEOUT_MS = 9_000;
-const DEFAULT_ATTEMPT_TIMEOUT_MS = 4_500;
+// Fit comfortably inside Vercel's 10s serverless function execution limit
+const DEFAULT_TOTAL_TIMEOUT_MS = 8_500;
+const DEFAULT_ATTEMPT_TIMEOUT_MS = 4_000;
 
 const VERBOSE_RECEIPT_SCHEMA = {
   type: "OBJECT",
@@ -96,10 +98,6 @@ const VERBOSE_RECEIPT_SCHEMA = {
   ],
 };
 
-/**
- * Compact JSON schema reduces output token count ~50% (shorter keys, fewer null fields)
- * while maintaining strict schema adherence.
- */
 const COMPACT_RECEIPT_SCHEMA = {
   type: "OBJECT",
   properties: {
@@ -213,17 +211,9 @@ function estimateGeminiCostUsd(
   outputTokens: number | undefined
 ): number | null {
   if (inputTokens === undefined || outputTokens === undefined) return null;
-  const isLegacy25 = model.includes("2.5-flash");
   const isLite = model.includes("flash-lite");
-  let inRate = 0.75;
-  let outRate = 3.75;
-  if (isLite) {
-    inRate = 0.1;
-    outRate = 0.4;
-  } else if (isLegacy25) {
-    inRate = 0.3;
-    outRate = 2.5;
-  }
+  const inRate = isLite ? 0.1 : 0.75;
+  const outRate = isLite ? 0.4 : 3.75;
   const usd = (inputTokens * inRate + outputTokens * outRate) / 1_000_000;
   return Number(usd.toFixed(6));
 }
@@ -249,14 +239,18 @@ interface GeminiRestResponse {
   };
 }
 
+/**
+ * Builds generationConfig strictly following Gemini 3.x migration docs:
+ * - Uses thinkingConfig.thinkingLevel ("minimal"), never thinkingBudget
+ * - Omits sampling parameters (temperature, topP, topK)
+ * - No model-role prefill is used anywhere in contents
+ */
 function buildGenerationConfig(
-  model: string,
   options: Required<
     Pick<ReceiptExtractionOptions, "compactJson" | "thinkingMinimal" | "mediaResolution">
   >,
   includeMediaResolution = true
 ): Record<string, unknown> {
-  const lower = model.toLowerCase();
   const config: Record<string, unknown> = {
     responseMimeType: "application/json",
     responseSchema: options.compactJson
@@ -264,16 +258,8 @@ function buildGenerationConfig(
       : VERBOSE_RECEIPT_SCHEMA,
   };
 
-  if (!lower.includes("3.5-flash-lite")) {
-    config.temperature = 0;
-  }
-
   if (options.thinkingMinimal) {
-    if (lower.includes("gemini-2.5")) {
-      config.thinkingConfig = { thinkingBudget: 0 };
-    } else {
-      config.thinkingConfig = { thinkingLevel: "minimal" };
-    }
+    config.thinkingConfig = { thinkingLevel: "minimal" };
   }
 
   if (
@@ -327,7 +313,7 @@ async function callGeminiOnce(params: {
   )}:${action}key=${encodeURIComponent(apiKey)}`;
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), Math.max(500, timeoutMs));
+  const timer = setTimeout(() => controller.abort(), Math.max(400, timeoutMs));
   const startedAt = Date.now();
 
   try {
@@ -365,7 +351,6 @@ async function callGeminiOnce(params: {
       };
     }
 
-    // Parse SSE stream progressively to record exact firstTokenMs
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
@@ -424,7 +409,7 @@ async function callGeminiOnce(params: {
     const isAbort = err instanceof Error && err.name === "AbortError";
     if (isAbort) {
       throw new GeminiCallError(
-        `Gemini (${model}) melebihi batas waktu (${timeoutMs}ms).`,
+        `Gemini (${model}) timeout setelah ${timeoutMs}ms.`,
         504,
         true
       );
@@ -437,9 +422,26 @@ async function callGeminiOnce(params: {
   }
 }
 
+function isModelNotFoundError(status: number | undefined, msg: string): boolean {
+  return (
+    status === 404 ||
+    /not found|no longer available|is not supported for generateContent/i.test(msg)
+  );
+}
+
+function isFallbackEligible(
+  status: number | undefined,
+  isTimeout: boolean,
+  msg: string
+): boolean {
+  // Strictly fall back ONLY on 404 (or model-not-found), 503, or timeout
+  return isTimeout || status === 503 || isModelNotFoundError(status, msg);
+}
+
 async function generateWithFallbackAndBudget(params: {
   apiKey: string;
   preferredModel: string;
+  fallbackModel: string;
   parts: GeminiPart[];
   options: Required<
     Pick<
@@ -455,11 +457,20 @@ async function generateWithFallbackAndBudget(params: {
   remainingBudgetMs?: number;
   onFirstToken?: (elapsedMs: number) => void;
 }) {
-  const { apiKey, preferredModel, parts, options, remainingBudgetMs, onFirstToken } = params;
-  const candidates = [
+  const {
+    apiKey,
     preferredModel,
-    ...FALLBACK_GEMINI_MODELS.filter((m) => m !== preferredModel),
-  ];
+    fallbackModel,
+    parts,
+    options,
+    remainingBudgetMs,
+    onFirstToken,
+  } = params;
+
+  const candidates =
+    fallbackModel && fallbackModel !== preferredModel
+      ? [preferredModel, fallbackModel]
+      : [preferredModel];
 
   const budgetStart = Date.now();
   const totalBudget = remainingBudgetMs ?? options.totalTimeoutMs;
@@ -472,7 +483,7 @@ async function generateWithFallbackAndBudget(params: {
     if (remaining < 700) break;
 
     const attemptTimeout = Math.min(options.perAttemptTimeoutMs, remaining);
-    let includeMediaResolution =
+    const includeMediaResolution =
       options.mediaResolution !== "MEDIA_RESOLUTION_UNSPECIFIED";
 
     try {
@@ -480,7 +491,7 @@ async function generateWithFallbackAndBudget(params: {
         apiKey,
         model,
         parts,
-        generationConfig: buildGenerationConfig(model, options, includeMediaResolution),
+        generationConfig: buildGenerationConfig(options, includeMediaResolution),
         streaming: options.streaming,
         timeoutMs: attemptTimeout,
         onFirstToken,
@@ -492,47 +503,13 @@ async function generateWithFallbackAndBudget(params: {
       const isTimeout = err instanceof GeminiCallError ? err.isTimeout : false;
       const msg = err instanceof Error ? err.message : String(err);
 
-      // If this model rejects mediaResolution with 400, retry same model without it
-      if (
-        includeMediaResolution &&
-        status === 400 &&
-        /mediaResolution|media_resolution|unknown/i.test(msg)
-      ) {
-        const rem2 = totalBudget - (Date.now() - budgetStart);
-        if (rem2 >= 700) {
-          try {
-            const out = await callGeminiOnce({
-              apiKey,
-              model,
-              parts,
-              generationConfig: buildGenerationConfig(model, options, false),
-              streaming: options.streaming,
-              timeoutMs: Math.min(options.perAttemptTimeoutMs, rem2),
-              onFirstToken,
-            });
-            return { ...out, modelUsed: model, fallbackUsed: i > 0 };
-          } catch (innerErr) {
-            lastError = innerErr;
-          }
-        }
+      if (isModelNotFoundError(status, msg)) {
+        await notifyDeveloperModelError(model, status, msg);
       }
 
-      const shouldFallback =
-        i < candidates.length - 1 &&
-        (isTimeout ||
-          status === 503 ||
-          status === 504 ||
-          status === 502 ||
-          status === 500 ||
-          status === 429 ||
-          status === 408 ||
-          status === 404 ||
-          status === 400 ||
-          /503|unavailable|overloaded|timeout|not found|not supported|deprecated/i.test(
-            msg
-          ));
-
-      if (!shouldFallback) throw lastError;
+      const canFallback =
+        i < candidates.length - 1 && isFallbackEligible(status, isTimeout, msg);
+      if (!canFallback) throw lastError;
     }
   }
 
@@ -542,17 +519,22 @@ async function generateWithFallbackAndBudget(params: {
 }
 
 function resolveOptions(opts?: ReceiptExtractionOptions) {
+  const envTotal = Number(process.env.GEMINI_TOTAL_TIMEOUT_MS);
+  const envAttempt = Number(process.env.GEMINI_ATTEMPT_TIMEOUT_MS);
+  // Clamp total budget safely under Vercel's 10s limit when using default env
+  const totalTimeoutMs =
+    opts?.totalTimeoutMs ?? (envTotal > 0 ? Math.min(envTotal, 9_500) : DEFAULT_TOTAL_TIMEOUT_MS);
+  const perAttemptTimeoutMs =
+    opts?.perAttemptTimeoutMs ??
+    (envAttempt > 0 ? Math.min(envAttempt, totalTimeoutMs) : DEFAULT_ATTEMPT_TIMEOUT_MS);
+
   return {
     compactJson: opts?.compactJson ?? true,
     thinkingMinimal: opts?.thinkingMinimal ?? true,
     mediaResolution: opts?.mediaResolution ?? "MEDIA_RESOLUTION_MEDIUM",
     streaming: opts?.streaming ?? true,
-    totalTimeoutMs:
-      opts?.totalTimeoutMs ??
-      (Number(process.env.GEMINI_TOTAL_TIMEOUT_MS) || DEFAULT_TOTAL_TIMEOUT_MS),
-    perAttemptTimeoutMs:
-      opts?.perAttemptTimeoutMs ??
-      (Number(process.env.GEMINI_ATTEMPT_TIMEOUT_MS) || DEFAULT_ATTEMPT_TIMEOUT_MS),
+    totalTimeoutMs,
+    perAttemptTimeoutMs,
   };
 }
 
@@ -562,15 +544,28 @@ function parseModelReceiptJson(rawText: string, compactJson: boolean): Extracted
   return sanitizeExtractedReceipt(normalized);
 }
 
+export function getServerGeminiModelConfig(): {
+  primaryModel: string;
+  fallbackModel: string;
+} {
+  return {
+    primaryModel: (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim(),
+    fallbackModel: (process.env.GEMINI_FALLBACK_MODEL || DEFAULT_FALLBACK_MODEL).trim(),
+  };
+}
+
 export class GeminiVisionExtractor implements ReceiptExtractor {
   readonly id = "gemini-vision" as const;
   readonly label = "Gemini Multimodal Vision";
   private readonly apiKey: string;
   private readonly model: string;
+  private readonly fallbackModel: string;
 
-  constructor(apiKey: string, model?: string) {
+  constructor(apiKey: string, model?: string, fallbackModel?: string) {
+    const cfg = getServerGeminiModelConfig();
     this.apiKey = apiKey;
-    this.model = model || process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
+    this.model = model || cfg.primaryModel;
+    this.fallbackModel = fallbackModel || cfg.fallbackModel;
   }
 
   async extract(input: ReceiptExtractInput): Promise<ReceiptExtractOutput> {
@@ -588,6 +583,7 @@ export class GeminiVisionExtractor implements ReceiptExtractor {
       await generateWithFallbackAndBudget({
         apiKey: this.apiKey,
         preferredModel: this.model,
+        fallbackModel: this.fallbackModel,
         parts: [
           { text: prompt },
           {
@@ -667,15 +663,19 @@ export class PaddleOcrGeminiTextExtractor implements ReceiptExtractor {
   readonly label = "PaddleOCR + Gemini Text LLM";
   private readonly apiKey: string;
   private readonly model: string;
+  private readonly fallbackModel: string;
   private readonly paddleUrl: string;
 
-  constructor(apiKey: string, model?: string, paddleUrl?: string) {
+  constructor(
+    apiKey: string,
+    model?: string,
+    paddleUrl?: string,
+    fallbackModel?: string
+  ) {
+    const cfg = getServerGeminiModelConfig();
     this.apiKey = apiKey;
-    this.model =
-      model ||
-      process.env.GEMINI_TEXT_MODEL ||
-      process.env.GEMINI_MODEL ||
-      DEFAULT_GEMINI_MODEL;
+    this.model = model || (process.env.GEMINI_TEXT_MODEL || "").trim() || cfg.primaryModel;
+    this.fallbackModel = fallbackModel || cfg.fallbackModel;
     this.paddleUrl = paddleUrl || process.env.PADDLE_OCR_URL || "";
   }
 
@@ -727,6 +727,7 @@ export class PaddleOcrGeminiTextExtractor implements ReceiptExtractor {
       await generateWithFallbackAndBudget({
         apiKey: this.apiKey,
         preferredModel: this.model,
+        fallbackModel: this.fallbackModel,
         parts: [{ text: prompt }],
         options: opts,
         remainingBudgetMs: input.remainingBudgetMs,

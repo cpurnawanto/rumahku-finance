@@ -6,7 +6,7 @@ import {
   type ReceiptScanResponse,
 } from "./receiptCore.js";
 
-const DEFAULT_TOTAL_BUDGET_MS = 9_000;
+const DEFAULT_TOTAL_BUDGET_MS = 8_500;
 const MIN_RETRY_BUDGET_MS = 1_500;
 
 /**

@@ -8,6 +8,7 @@ import {
   ImagePlus,
   Plus,
   Receipt,
+  RefreshCw,
   Sparkles,
   Trash2,
   X,
@@ -26,9 +27,9 @@ import {
   saveReceiptCorrectionTestCase,
 } from "../lib/receipt/client";
 import {
-  preprocessReceiptWithOpenCV,
+  preprocessReceiptImage,
   ReceiptImageError,
-} from "../lib/receipt/opencvPreprocess";
+} from "../lib/receipt/imagePreprocess";
 import {
   maskSensitiveText,
   validateReceiptArithmetic,
@@ -71,6 +72,12 @@ export function ScanReceiptModal({
   const [progress, setProgress] = useState(0);
   const [progressLabel, setProgressLabel] = useState("Menyiapkan OpenCV...");
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [lastProcessedImage, setLastProcessedImage] = useState<{
+    blob: Blob;
+    mimeType: "image/webp" | "image/jpeg";
+    previewUrl: string;
+    preprocessMs: number;
+  } | null>(null);
   const [captureError, setCaptureError] = useState<string | null>(null);
   const [scanNotice, setScanNotice] = useState<string | null>(null);
   const [pasteMode, setPasteMode] = useState(false);
@@ -103,10 +110,19 @@ export function ScanReceiptModal({
   );
 
   useEffect(() => {
+    return () => {
+      if (lastProcessedImage?.previewUrl.startsWith("blob:")) {
+        URL.revokeObjectURL(lastProcessedImage.previewUrl);
+      }
+    };
+  }, [lastProcessedImage]);
+
+  useEffect(() => {
     if (!open) return;
     setStep("capture");
     setProgress(0);
     setPreviewUrl(null);
+    setLastProcessedImage(null);
     setCaptureError(null);
     setScanNotice(null);
     setPasteMode(false);
@@ -197,31 +213,26 @@ export function ScanReceiptModal({
     setStep("review");
   }
 
-  async function handleFileChange(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
-
+  async function runImageScan(img: {
+    blob: Blob;
+    mimeType: "image/webp" | "image/jpeg";
+    previewUrl: string;
+    preprocessMs: number;
+  }) {
     setCaptureError(null);
     setScanNotice(null);
+    setPreviewUrl(img.previewUrl);
     setStep("scanning");
-    setProgress(15);
-    setProgressLabel("Memperbaiki orientasi & tepi struk (OpenCV)...");
+    setProgress(38);
+    setProgressLabel("Mengunggah foto struk...");
 
     try {
-      const t0 = performance.now();
-      const processed = await preprocessReceiptWithOpenCV(file);
-      const preprocessMs = Math.round(performance.now() - t0);
-      setPreviewUrl(processed.previewDataUrl);
-      setProgress(38);
-      setProgressLabel("Mengunggah foto struk...");
-
       const result = await callScanReceiptApi({
         extractor: "gemini-vision",
-        imageBase64: processed.base64,
-        mimeType: processed.mimeType,
+        imageBlob: img.blob,
+        mimeType: img.mimeType,
         categories: expenseCategories.map((c) => c.name),
-        preprocessMs,
+        preprocessMs: img.preprocessMs,
         onStage: (stage) => {
           if (stage === "uploaded") {
             setProgress(58);
@@ -236,16 +247,51 @@ export function ScanReceiptModal({
       setProgress(100);
       applyApiResponse(result);
     } catch (err) {
+      const msg =
+        err instanceof Error && err.message.includes("Sesi login")
+          ? err.message
+          : "Gagal memindai, coba lagi";
+      setCaptureError(msg);
+      setStep("capture");
+    }
+  }
+
+  async function handleFileChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    setCaptureError(null);
+    setScanNotice(null);
+    setLastProcessedImage(null);
+    setStep("scanning");
+    setProgress(15);
+    setProgressLabel("Mengoptimalkan & mengompresi foto struk...");
+
+    try {
+      const processed = await preprocessReceiptImage(file, {
+        maxWidth: 1000,
+        quality: 0.8,
+        enableAutoCrop: true,
+        preferWebP: true,
+      });
+      const previewUrlLocal = URL.createObjectURL(processed.blob);
+      const cached = {
+        blob: processed.blob,
+        mimeType: processed.mimeType,
+        previewUrl: previewUrlLocal,
+        preprocessMs: processed.preprocessMs,
+      };
+      setLastProcessedImage(cached);
+      await runImageScan(cached);
+    } catch (err) {
+      setLastProcessedImage(null);
       if (err instanceof ReceiptImageError) {
         setCaptureError(err.message);
-        setStep("capture");
-        return;
+      } else {
+        console.error("[SCAN_PREPROCESS_ERROR]", err);
+        setCaptureError("Gagal memindai, coba lagi");
       }
-      setCaptureError(
-        err instanceof Error
-          ? err.message
-          : "Gagal memproses foto struk. Coba foto ulang."
-      );
       setStep("capture");
     }
   }
@@ -401,7 +447,7 @@ export function ScanReceiptModal({
                 Scan Struk Belanja
               </h2>
               <div style={{ fontSize: 11, color: "var(--ink-secondary)" }}>
-                OpenCV + Gemini Vision + Validasi Aritmetika
+                Praproses Cepat + Gemini Vision + Validasi Aritmetika
               </div>
             </div>
           </div>
@@ -418,9 +464,37 @@ export function ScanReceiptModal({
         {step === "capture" && (
           <div>
             {captureError && (
-              <div className="alert error" style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
-                <AlertTriangle size={17} style={{ flexShrink: 0, marginTop: 1 }} />
-                <div>{captureError}</div>
+              <div className="alert error" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <div style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
+                  <AlertTriangle size={17} style={{ flexShrink: 0, marginTop: 1 }} />
+                  <div style={{ flex: 1 }}>
+                    <strong>{captureError}</strong>
+                  </div>
+                </div>
+                {lastProcessedImage && (
+                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                    <img
+                      src={lastProcessedImage.previewUrl}
+                      alt="Struk tersimpan"
+                      style={{
+                        width: 48,
+                        height: 48,
+                        objectFit: "cover",
+                        borderRadius: 10,
+                        border: "1px solid rgba(220,38,38,0.25)",
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="btn-night"
+                      style={{ flex: 1 }}
+                      onClick={() => runImageScan(lastProcessedImage)}
+                    >
+                      <RefreshCw size={15} />
+                      Coba Lagi
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 

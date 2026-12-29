@@ -9,6 +9,7 @@ import {
 
 export interface ScanReceiptApiParams {
   extractor?: ReceiptExtractorId;
+  imageBlob?: Blob;
   imageBase64?: string;
   mimeType?: string;
   rawText?: string;
@@ -18,26 +19,55 @@ export interface ScanReceiptApiParams {
   onStage?: (stage: "uploaded" | "first_token", info?: { firstTokenMs?: number }) => void;
 }
 
-const CLIENT_TOTAL_TIMEOUT_MS = 11_000;
+const CLIENT_TOTAL_TIMEOUT_MS = 10_500;
+const USER_GENERIC_SCAN_ERROR = "Gagal memindai, coba lagi";
 
 export async function callScanReceiptApi(
   params: ScanReceiptApiParams
 ): Promise<ReceiptScanResponse> {
-  const { preprocessMs, onStage, ...payload } = params;
+  const { preprocessMs, onStage, imageBlob, ...payload } = params;
   const { data } = await supabase.auth.getSession();
   const accessToken = data.session?.access_token;
 
+  const mergedOptions: ReceiptExtractionOptions = {
+    compactJson: true,
+    thinkingMinimal: true,
+    mediaResolution: "MEDIA_RESOLUTION_MEDIUM",
+    streaming: true,
+    totalTimeoutMs: 8_500,
+    perAttemptTimeoutMs: 4_000,
+    ...payload.options,
+  };
+
   const headers: Record<string, string> = {
-    "Content-Type": "application/json",
     Accept: "text/event-stream",
   };
   if (accessToken) {
     headers.Authorization = `Bearer ${accessToken}`;
   }
 
+  let requestBody: BodyInit;
+  if (imageBlob) {
+    // Binary multipart/form-data avoids the +33% base64 JSON payload bloat on mobile networks
+    const ext = imageBlob.type === "image/webp" ? "webp" : "jpg";
+    const form = new FormData();
+    form.append("image", imageBlob, `receipt.${ext}`);
+    form.append("categories", JSON.stringify(payload.categories));
+    form.append("extractor", payload.extractor ?? "gemini-vision");
+    form.append("mimeType", imageBlob.type || payload.mimeType || "image/jpeg");
+    form.append("options", JSON.stringify(mergedOptions));
+    requestBody = form;
+  } else {
+    headers["Content-Type"] = "application/json";
+    requestBody = JSON.stringify({
+      ...payload,
+      options: mergedOptions,
+    });
+  }
+
   const controller = new AbortController();
   const timeoutMs =
-    (params.options?.totalTimeoutMs ?? 9_000) + 2_000 || CLIENT_TOTAL_TIMEOUT_MS;
+    (mergedOptions.totalTimeoutMs ?? 8_500) + 2_000 || CLIENT_TOTAL_TIMEOUT_MS;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const fetchStartedAt = performance.now();
 
@@ -46,18 +76,7 @@ export async function callScanReceiptApi(
       method: "POST",
       headers,
       signal: controller.signal,
-      body: JSON.stringify({
-        ...payload,
-        options: {
-          compactJson: true,
-          thinkingMinimal: true,
-          mediaResolution: "MEDIA_RESOLUTION_MEDIUM",
-          streaming: true,
-          totalTimeoutMs: 9_000,
-          perAttemptTimeoutMs: 4_500,
-          ...payload.options,
-        },
-      }),
+      body: requestBody,
     });
 
     const contentType = resp.headers.get("content-type") ?? "";
@@ -97,11 +116,8 @@ export async function callScanReceiptApi(
                 typeof parsed.firstTokenMs === "number" ? parsed.firstTokenMs : undefined,
             });
           } else if (eventName === "error") {
-            throw new Error(
-              typeof parsed.error === "string"
-                ? parsed.error
-                : "Ekstraksi struk gagal di server."
-            );
+            console.error("[SCAN_RECEIPT_CLIENT_SSE_ERROR]", parsed.error);
+            throw new Error(USER_GENERIC_SCAN_ERROR);
           } else if (eventName === "result") {
             finalResult = parsed as unknown as ReceiptScanResponse;
           }
@@ -109,7 +125,8 @@ export async function callScanReceiptApi(
       }
 
       if (!finalResult) {
-        throw new Error("Stream server berakhir tanpa hasil ekstraksi.");
+        console.error("[SCAN_RECEIPT_CLIENT_ERROR] SSE ended without result.");
+        throw new Error(USER_GENERIC_SCAN_ERROR);
       }
 
       const clientRoundTripMs = Math.round(performance.now() - fetchStartedAt);
@@ -136,13 +153,18 @@ export async function callScanReceiptApi(
 
     if (!resp.ok) {
       const snippet = rawText ? rawText.replace(/<[^>]+>/g, " ").trim().slice(0, 140) : "";
-      throw new Error(
-        parsed?.error ||
-          `Server ekstraksi struk gagal (HTTP ${resp.status})${snippet ? `: ${snippet}` : "."}`
+      console.error(
+        `[SCAN_RECEIPT_CLIENT_HTTP_${resp.status}]`,
+        parsed?.error || snippet
       );
+      if (resp.status === 401 && parsed?.error) {
+        throw new Error(parsed.error);
+      }
+      throw new Error(USER_GENERIC_SCAN_ERROR);
     }
     if (!parsed) {
-      throw new Error("Respons server tidak valid (bukan JSON).");
+      console.error("[SCAN_RECEIPT_CLIENT_ERROR] Non-JSON response:", rawText.slice(0, 140));
+      throw new Error(USER_GENERIC_SCAN_ERROR);
     }
 
     return {
@@ -155,10 +177,14 @@ export async function callScanReceiptApi(
       },
     };
   } catch (err) {
-    if (err instanceof Error && err.name === "AbortError") {
-      throw new Error("Waktu tunggu scan struk habis. Coba foto ulang yang lebih jelas.");
+    if (err instanceof Error && err.message === USER_GENERIC_SCAN_ERROR) {
+      throw err;
     }
-    throw err;
+    console.error("[SCAN_RECEIPT_CLIENT_EXCEPTION]", err);
+    if (err instanceof Error && err.message.includes("Sesi login")) {
+      throw err;
+    }
+    throw new Error(USER_GENERIC_SCAN_ERROR);
   } finally {
     clearTimeout(timer);
   }
