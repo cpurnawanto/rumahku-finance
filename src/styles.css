@@ -1079,3 +1079,46 @@ textarea {
   color: var(--night);
   border: 1px solid #e4d6be;
 }
+
+.receipt-item-block {
+  border-radius: 12px;
+  padding: 4px;
+  transition: background 0.15s ease;
+}
+
+.receipt-item-block.flagged {
+  background: #fee2e2;
+  border: 1.5px solid #dc2626;
+  padding: 7px;
+}
+
+.receipt-row-warn {
+  font-size: 11px;
+  font-weight: 600;
+  color: #991b1b;
+  margin-top: 4px;
+}
+
+.total-flagged-wrap .currency-input {
+  border: 2px solid #dc2626;
+  background: #fff5f5 !important;
+}
+
+.consent-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-muted);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.consent-row input {
+  margin-top: 2px;
+  accent-color: var(--night);
+}

@@ -1184,6 +1184,7 @@ export default function App() {
       {/* Receipt Scanner Modal */}
       <ScanReceiptModal
         open={scanModalOpen}
+        householdId={household?.id ?? ""}
         categories={categories}
         members={members}
         currentUserId={currentUserId}

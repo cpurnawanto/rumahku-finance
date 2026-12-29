@@ -1,7 +1,9 @@
-import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
 import {
+  AlertTriangle,
   Camera,
   Check,
+  CheckCircle2,
   FileText,
   ImagePlus,
   Plus,
@@ -18,14 +20,26 @@ import type {
 } from "../domain";
 import { formatIDR } from "../money";
 import { todayISO } from "../lib/finance";
+import { parseReceiptText } from "../lib/receiptParser";
 import {
-  parseReceiptText,
-  preprocessReceiptImage,
-} from "../lib/receiptParser";
+  callScanReceiptApi,
+  saveReceiptCorrectionTestCase,
+} from "../lib/receipt/client";
+import {
+  preprocessReceiptWithOpenCV,
+  ReceiptImageError,
+} from "../lib/receipt/opencvPreprocess";
+import {
+  maskSensitiveText,
+  validateReceiptArithmetic,
+  type ExtractedReceipt,
+  type ReceiptScanResponse,
+} from "../lib/receipt/schema";
 import { CurrencyInput } from "./CurrencyInput";
 
 interface ScanReceiptModalProps {
   open: boolean;
+  householdId: string;
   categories: Category[];
   members: HouseholdMember[];
   currentUserId: string;
@@ -33,8 +47,19 @@ interface ScanReceiptModalProps {
   onSave: (draft: TransactionDraft) => Promise<void>;
 }
 
+interface EditableReceiptRow {
+  id: string;
+  name: string;
+  qty: number | null;
+  unitPrice: number | null;
+  price: number; // 0 represents missing/null until edited
+  uncertain: boolean;
+  reason: string | null;
+}
+
 export function ScanReceiptModal({
   open,
+  householdId,
   categories,
   members,
   currentUserId,
@@ -43,22 +68,36 @@ export function ScanReceiptModal({
 }: ScanReceiptModalProps) {
   const [step, setStep] = useState<"capture" | "scanning" | "review">("capture");
   const [progress, setProgress] = useState(0);
-  const [progressLabel, setProgressLabel] = useState("Menyiapkan pembaca struk...");
+  const [progressLabel, setProgressLabel] = useState("Menyiapkan OpenCV...");
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [scanError, setScanError] = useState<string | null>(null);
+  const [captureError, setCaptureError] = useState<string | null>(null);
+  const [scanNotice, setScanNotice] = useState<string | null>(null);
   const [pasteMode, setPasteMode] = useState(false);
   const [pastedText, setPastedText] = useState("");
 
+  const [scanMeta, setScanMeta] = useState<{
+    extractor: string;
+    model: string;
+    attempts: number;
+    latencyMs: number;
+    rawExtracted: ExtractedReceipt;
+  } | null>(null);
+
   const [merchant, setMerchant] = useState("");
-  const [transactionDate, setTransactionDate] = useState(todayISO());
+  const [transactionDate, setTransactionDate] = useState("");
   const [categoryId, setCategoryId] = useState<string>("");
   const [paidBy, setPaidBy] = useState(currentUserId);
   const [totalAmount, setTotalAmount] = useState(0);
-  const [items, setItems] = useState<ReceiptItem[]>([]);
+  const [discountTotal, setDiscountTotal] = useState(0);
+  const [taxAndService, setTaxAndService] = useState(0);
+  const [rounding, setRounding] = useState(0);
+  const [items, setItems] = useState<EditableReceiptRow[]>([]);
+  const [consentTestCase, setConsentTestCase] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const expenseCategories = categories.filter(
-    (c) => c.is_active && c.type === "expense"
+  const expenseCategories = useMemo(
+    () => categories.filter((c) => c.is_active && c.type === "expense"),
+    [categories]
   );
 
   useEffect(() => {
@@ -66,34 +105,91 @@ export function ScanReceiptModal({
     setStep("capture");
     setProgress(0);
     setPreviewUrl(null);
-    setScanError(null);
+    setCaptureError(null);
+    setScanNotice(null);
     setPasteMode(false);
     setPastedText("");
+    setScanMeta(null);
     setMerchant("");
     setTransactionDate(todayISO());
     setCategoryId(expenseCategories[0]?.id ?? "");
     setPaidBy(currentUserId);
     setTotalAmount(0);
+    setDiscountTotal(0);
+    setTaxAndService(0);
+    setRounding(0);
     setItems([]);
-  }, [open, currentUserId]);
+    setConsentTestCase(false);
+  }, [open, currentUserId, expenseCategories]);
 
-  useEffect(() => {
-    return () => {
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
+  const liveValidation = useMemo(() => {
+    const candidate: ExtractedReceipt = {
+      merchant: merchant.trim() || null,
+      transaction_date: transactionDate || null,
+      currency: "IDR",
+      items: items.map((it) => ({
+        name: it.name,
+        qty: it.qty,
+        unit_price: it.unitPrice,
+        line_total: it.price > 0 ? it.price : null,
+        uncertain: it.uncertain,
+        reason: it.reason,
+      })),
+      subtotal: null,
+      discount_total: discountTotal || null,
+      tax_and_service: taxAndService || null,
+      rounding: rounding || null,
+      total: totalAmount > 0 ? totalAmount : null,
+      suggested_category: null,
+      unreadable_fields: [],
+      warnings: [],
     };
-  }, [previewUrl]);
+    return validateReceiptArithmetic(candidate);
+  }, [merchant, transactionDate, items, discountTotal, taxAndService, rounding, totalAmount]);
 
   if (!open) return null;
 
-  const itemsSum = items.reduce((s, item) => s + item.price, 0);
+  function applyApiResponse(res: ReceiptScanResponse) {
+    const r = res.receipt;
+    setScanMeta({
+      extractor: res.extractor,
+      model: res.model,
+      attempts: res.attempts,
+      latencyMs: res.latencyMs,
+      rawExtracted: r,
+    });
 
-  function applyParsedReceipt(parsed: ReturnType<typeof parseReceiptText>) {
-    setMerchant(parsed.merchant);
-    setTransactionDate(parsed.transactionDate);
-    setItems(parsed.items);
-    setTotalAmount(parsed.totalAmount);
-    if (parsed.suggestedCategoryId) {
-      setCategoryId(parsed.suggestedCategoryId);
+    setMerchant(r.merchant ?? "");
+    setTransactionDate(r.transaction_date ?? todayISO());
+    setTotalAmount(r.total ?? 0);
+    setDiscountTotal(r.discount_total ?? 0);
+    setTaxAndService(r.tax_and_service ?? 0);
+    setRounding(r.rounding ?? 0);
+    setItems(
+      r.items.map((it) => ({
+        id: crypto.randomUUID(),
+        name: it.name,
+        qty: it.qty,
+        unitPrice: it.unit_price,
+        price: it.line_total ?? 0,
+        uncertain: it.uncertain || it.line_total === null,
+        reason: it.reason,
+      }))
+    );
+
+    if (r.suggested_category) {
+      const matched = expenseCategories.find(
+        (c) => c.name.toLowerCase() === r.suggested_category?.toLowerCase()
+      );
+      if (matched) setCategoryId(matched.id);
+    }
+
+    if (res.needsReview) {
+      setScanNotice(
+        `Struk diekstrak (${res.attempts}x percobaan) — ada bagian yang perlu dicek/dilengkapi sebelum disimpan.`
+      );
+    } else {
+      setScanNotice(null);
     }
     setStep("review");
   }
@@ -103,62 +199,111 @@ export function ScanReceiptModal({
     e.target.value = "";
     if (!file) return;
 
-    setScanError(null);
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    setPreviewUrl(URL.createObjectURL(file));
+    setCaptureError(null);
+    setScanNotice(null);
     setStep("scanning");
-    setProgress(8);
-    setProgressLabel("Menajamkan foto struk...");
+    setProgress(15);
+    setProgressLabel("Memperbaiki orientasi & tepi struk (OpenCV)...");
 
     try {
-      const processedUrl = await preprocessReceiptImage(file);
-      setProgress(18);
-      setProgressLabel("Memuat mesin OCR...");
+      const processed = await preprocessReceiptWithOpenCV(file);
+      setPreviewUrl(processed.previewDataUrl);
+      setProgress(48);
+      setProgressLabel("Membaca rincian struk dengan Gemini Vision...");
 
-      const { createWorker } = await import("tesseract.js");
-      const worker = await createWorker(["ind", "eng"], 1, {
-        logger: (m) => {
-          if (m.status === "recognizing text" && typeof m.progress === "number") {
-            setProgress(25 + Math.round(m.progress * 70));
-            setProgressLabel("Membaca rincian barang & total...");
-          }
-        },
+      const result = await callScanReceiptApi({
+        extractor: "gemini-vision",
+        imageBase64: processed.base64,
+        mimeType: processed.mimeType,
+        categories: expenseCategories.map((c) => c.name),
       });
 
-      const {
-        data: { text },
-      } = await worker.recognize(processedUrl);
-      await worker.terminate();
-
       setProgress(100);
-      const parsed = parseReceiptText(text, categories);
-      applyParsedReceipt(parsed);
+      applyApiResponse(result);
     } catch (err) {
-      setScanError(
+      if (err instanceof ReceiptImageError) {
+        setCaptureError(err.message);
+        setStep("capture");
+        return;
+      }
+      setCaptureError(
         err instanceof Error
-          ? `Gagal membaca struk: ${err.message}. Anda tetap bisa isi manual atau tempel teks struk.`
-          : "Gagal membaca struk."
+          ? err.message
+          : "Gagal memproses foto struk. Coba foto ulang."
       );
-      setStep("review");
+      setStep("capture");
     }
   }
 
-  function handleParseText() {
+  async function handleParseText() {
     if (!pastedText.trim()) return;
+    setCaptureError(null);
+    setScanNotice(null);
+    setStep("scanning");
+    setProgress(40);
+    setProgressLabel("Mengekstrak teks struk dengan Gemini...");
+
+    try {
+      if (navigator.onLine) {
+        const result = await callScanReceiptApi({
+          extractor: "paddleocr-gemini-text",
+          rawText: pastedText,
+          categories: expenseCategories.map((c) => c.name),
+        });
+        setProgress(100);
+        applyApiResponse(result);
+        return;
+      }
+    } catch {
+      // Fallback to local regex if offline / server unavailable
+    }
+
     const parsed = parseReceiptText(pastedText, categories);
-    applyParsedReceipt(parsed);
+    setMerchant(parsed.merchant);
+    setTransactionDate(parsed.transactionDate);
+    setItems(
+      parsed.items.map((it) => ({
+        id: it.id,
+        name: it.name,
+        qty: it.qty,
+        unitPrice: null,
+        price: it.price,
+        uncertain: true,
+        reason: "Hasil fallback regex offline — mohon cek ulang",
+      }))
+    );
+    setTotalAmount(parsed.totalAmount);
+    if (parsed.suggestedCategoryId) setCategoryId(parsed.suggestedCategoryId);
+    setScanNotice("Mode offline: teks diproses lokal, harap periksa rincian sebelum simpan.");
+    setStep("review");
   }
 
   function handleAddEmptyItem() {
     setItems((prev) => [
       ...prev,
-      { id: crypto.randomUUID(), name: "", qty: 1, price: 0 },
+      {
+        id: crypto.randomUUID(),
+        name: "",
+        qty: 1,
+        unitPrice: null,
+        price: 0,
+        uncertain: false,
+        reason: null,
+      },
     ]);
   }
 
-  function handleUpdateItem(id: string, patch: Partial<ReceiptItem>) {
+  function handleUpdateItem(id: string, patch: Partial<EditableReceiptRow>) {
     setItems((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, ...patch } : item))
+      prev.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              ...patch,
+              uncertain: patch.price !== undefined && patch.price > 0 ? false : item.uncertain,
+            }
+          : item
+      )
     );
   }
 
@@ -168,23 +313,53 @@ export function ScanReceiptModal({
 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
-    const validItems = items
+    const validItems: ReceiptItem[] = items
       .filter((it) => it.name.trim() && it.price > 0)
-      .map((it) => ({ ...it, name: it.name.trim(), qty: Math.max(1, it.qty) }));
-    const finalAmount = totalAmount > 0 ? totalAmount : itemsSum;
-    if (finalAmount <= 0) return;
+      .map((it) => ({
+        id: it.id,
+        name: maskSensitiveText(it.name.trim()),
+        qty: Math.max(1, it.qty ?? 1),
+        price: it.price,
+      }));
+
+    if (totalAmount <= 0) return;
 
     setSaving(true);
     try {
+      const cleanMerchant = maskSensitiveText(merchant.trim()) || "Belanja Struk";
       await onSave({
         type: "expense",
-        amount: finalAmount,
-        transaction_date: transactionDate,
+        amount: totalAmount,
+        transaction_date: transactionDate || todayISO(),
         category_id: categoryId || null,
-        description: merchant.trim() || "Belanja Struk",
+        description: cleanMerchant,
         paid_by: paidBy,
         receipt_items: validItems,
       });
+
+      if (consentTestCase && scanMeta && householdId) {
+        const catName =
+          expenseCategories.find((c) => c.id === categoryId)?.name ?? null;
+        await saveReceiptCorrectionTestCase({
+          householdId,
+          userId: currentUserId,
+          extractorUsed: scanMeta.extractor,
+          modelUsed: scanMeta.model,
+          rawExtracted: scanMeta.rawExtracted,
+          correctedTruth: {
+            merchant: cleanMerchant,
+            transaction_date: transactionDate || todayISO(),
+            items: validItems.map((it) => ({
+              name: it.name,
+              qty: it.qty,
+              price: it.price,
+            })),
+            total: totalAmount,
+            category_name: catName,
+          },
+          arithmeticValid: liveValidation.valid,
+        });
+      }
       onClose();
     } finally {
       setSaving(false);
@@ -211,7 +386,7 @@ export function ScanReceiptModal({
                 Scan Struk Belanja
               </h2>
               <div style={{ fontSize: 11, color: "var(--ink-secondary)" }}>
-                Otomatis catat total &amp; rincian barang
+                OpenCV + Gemini Vision + Validasi Aritmetika
               </div>
             </div>
           </div>
@@ -227,6 +402,13 @@ export function ScanReceiptModal({
 
         {step === "capture" && (
           <div>
+            {captureError && (
+              <div className="alert error" style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
+                <AlertTriangle size={17} style={{ flexShrink: 0, marginTop: 1 }} />
+                <div>{captureError}</div>
+              </div>
+            )}
+
             <div className="receipt-cream-card" style={{ textAlign: "center" }}>
               <div
                 style={{
@@ -251,8 +433,8 @@ export function ScanReceiptModal({
                   lineHeight: 1.5,
                 }}
               >
-                Arahkan kamera ke struk minimarket, resto, atau bensin. Rincian harga
-                per barang dan totalnya akan terbaca otomatis.
+                Pastikan seluruh kertas struk masuk dalam frame dan teks terlihat fokus.
+                Nomor kartu &amp; member otomatis disensor.
               </p>
 
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
@@ -353,7 +535,39 @@ export function ScanReceiptModal({
 
         {step === "review" && (
           <form onSubmit={handleSave}>
-            {scanError && <div className="alert warn">{scanError}</div>}
+            {scanNotice && (
+              <div className="alert warn" style={{ fontSize: 12 }}>
+                {scanNotice}
+              </div>
+            )}
+
+            {/* Arithmetic Validation Status Banner */}
+            {liveValidation.valid ? (
+              <div
+                className="alert info"
+                style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12 }}
+              >
+                <CheckCircle2 size={16} color="var(--income)" />
+                <span>
+                  Validasi aritmetika cocok ({formatIDR(liveValidation.itemsSum)}
+                  {scanMeta ? ` · ${scanMeta.model} · ${(scanMeta.latencyMs / 1000).toFixed(1)}s` : ""}).
+                </span>
+              </div>
+            ) : (
+              <div className="alert error" style={{ fontSize: 12 }}>
+                <div style={{ display: "flex", gap: 7, alignItems: "flex-start" }}>
+                  <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+                  <div>
+                    <strong>Perlu Koreksi Sebelum Simpan:</strong>
+                    <ul style={{ margin: "4px 0 0", paddingLeft: 16 }}>
+                      {liveValidation.issues.map((issue, idx) => (
+                        <li key={idx}>{issue}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {previewUrl && (
               <div
@@ -366,7 +580,7 @@ export function ScanReceiptModal({
               >
                 <img
                   src={previewUrl}
-                  alt="Struk"
+                  alt="Struk hasil OpenCV"
                   style={{
                     width: 52,
                     height: 52,
@@ -376,7 +590,7 @@ export function ScanReceiptModal({
                   }}
                 />
                 <div style={{ flex: 1, fontSize: 12, color: "var(--ink-secondary)" }}>
-                  Periksa rincian di struk di bawah sebelum disimpan.
+                  Baris yang disorot menandakan angka buram, null, atau selisih hitung.
                 </div>
                 <label className="chip" style={{ cursor: "pointer" }}>
                   Foto Ulang
@@ -402,7 +616,7 @@ export function ScanReceiptModal({
               >
                 <input
                   className="receipt-merchant-input"
-                  placeholder="Nama toko / keterangan"
+                  placeholder="Nama toko (wajib diisi)"
                   value={merchant}
                   onChange={(e) => setMerchant(e.target.value)}
                 />
@@ -438,53 +652,104 @@ export function ScanReceiptModal({
 
               {items.length === 0 ? (
                 <div style={{ fontSize: 12, color: "var(--night-soft)", padding: "6px 0" }}>
-                  Belum ada item terbaca. Anda bisa tekan <strong>+ Tambah Item</strong>{" "}
-                  atau langsung isi total struk di bawah.
+                  Belum ada item terbaca. Tekan <strong>+ Tambah Item</strong> untuk mengisi.
                 </div>
               ) : (
                 <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                  {items.map((item) => (
-                    <div key={item.id} className="receipt-item-edit-row">
-                      <input
-                        className="input"
-                        style={{ flex: 1.5, padding: "8px 10px", fontSize: 13 }}
-                        placeholder="Nama barang"
-                        value={item.name}
-                        onChange={(e) =>
-                          handleUpdateItem(item.id, { name: e.target.value })
-                        }
-                      />
-                      <input
-                        className="input tabular"
-                        inputMode="numeric"
-                        style={{ width: 48, padding: "8px 6px", fontSize: 13, textAlign: "center" }}
-                        value={item.qty}
-                        onChange={(e) =>
-                          handleUpdateItem(item.id, {
-                            qty: Math.max(1, Number(e.target.value.replace(/[^\d]/g, "")) || 1),
-                          })
-                        }
-                        title="Qty"
-                      />
-                      <div style={{ flex: 1.15 }}>
-                        <CurrencyInput
-                          value={item.price}
-                          onChange={(price) => handleUpdateItem(item.id, { price })}
-                          placeholder="0"
-                          style={{ padding: "8px 8px 8px 34px", fontSize: 13 }}
-                        />
-                      </div>
-                      <button
-                        type="button"
-                        className="icon-trash-btn"
-                        onClick={() => handleRemoveItem(item.id)}
-                        aria-label="Hapus item"
+                  {items.map((item, idx) => {
+                    const isFlagged =
+                      liveValidation.flaggedItemIndices.includes(idx) ||
+                      item.uncertain ||
+                      item.price <= 0;
+                    return (
+                      <div
+                        key={item.id}
+                        className={`receipt-item-block ${isFlagged ? "flagged" : ""}`}
                       >
-                        <Trash2 size={14} />
-                      </button>
-                    </div>
-                  ))}
+                        <div className="receipt-item-edit-row">
+                          <input
+                            className="input"
+                            style={{ flex: 1.5, padding: "8px 10px", fontSize: 13 }}
+                            placeholder="Nama barang"
+                            value={item.name}
+                            onChange={(e) =>
+                              handleUpdateItem(item.id, { name: e.target.value })
+                            }
+                          />
+                          <input
+                            className="input tabular"
+                            inputMode="numeric"
+                            style={{
+                              width: 48,
+                              padding: "8px 6px",
+                              fontSize: 13,
+                              textAlign: "center",
+                            }}
+                            value={item.qty ?? ""}
+                            placeholder="1"
+                            onChange={(e) => {
+                              const val = Number(e.target.value.replace(/[^\d.]/g, ""));
+                              handleUpdateItem(item.id, {
+                                qty: val > 0 ? val : null,
+                              });
+                            }}
+                            title="Qty"
+                          />
+                          <div style={{ flex: 1.15 }}>
+                            <CurrencyInput
+                              value={item.price}
+                              onChange={(price) => handleUpdateItem(item.id, { price })}
+                              placeholder="null"
+                              style={{ padding: "8px 8px 8px 34px", fontSize: 13 }}
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            className="icon-trash-btn"
+                            onClick={() => handleRemoveItem(item.id)}
+                            aria-label="Hapus item"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                        {isFlagged && (
+                          <div className="receipt-row-warn">
+                            {item.reason ||
+                              (item.price <= 0
+                                ? "Harga tidak terbaca (null) — mohon isi manual."
+                                : "Baris ini perlu dicek ulang.")}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
+              )}
+
+              {(discountTotal > 0 || taxAndService > 0 || rounding !== 0) && (
+                <>
+                  <div className="receipt-dash-divider" />
+                  <div style={{ fontSize: 12, color: "var(--night-soft)", display: "flex", flexDirection: "column", gap: 4 }}>
+                    {discountTotal > 0 && (
+                      <div style={{ display: "flex", justifyContent: "space-between" }}>
+                        <span>Diskon / Potongan</span>
+                        <span className="tabular">-{formatIDR(discountTotal)}</span>
+                      </div>
+                    )}
+                    {taxAndService > 0 && (
+                      <div style={{ display: "flex", justifyContent: "space-between" }}>
+                        <span>Pajak / Service</span>
+                        <span className="tabular">+{formatIDR(taxAndService)}</span>
+                      </div>
+                    )}
+                    {rounding !== 0 && (
+                      <div style={{ display: "flex", justifyContent: "space-between" }}>
+                        <span>Pembulatan</span>
+                        <span className="tabular">{formatIDR(rounding)}</span>
+                      </div>
+                    )}
+                  </div>
+                </>
               )}
 
               <div className="receipt-dash-divider" />
@@ -496,26 +761,34 @@ export function ScanReceiptModal({
                     justifyContent: "space-between",
                     alignItems: "center",
                     marginBottom: 6,
+                    gap: 8,
+                    flexWrap: "wrap",
                   }}
                 >
-                  <label style={{ margin: 0 }}>Total Struk</label>
-                  {itemsSum > 0 && itemsSum !== totalAmount && (
-                    <button
-                      type="button"
-                      className="chip active"
-                      onClick={() => setTotalAmount(itemsSum)}
-                    >
-                      Samakan Rincian ({formatIDR(itemsSum)})
-                    </button>
-                  )}
+                  <label style={{ margin: 0 }}>
+                    Total Struk {liveValidation.totalFlagged ? "(Perlu Dicek)" : ""}
+                  </label>
+                  {liveValidation.expectedTotal !== null &&
+                    liveValidation.expectedTotal > 0 &&
+                    liveValidation.expectedTotal !== totalAmount && (
+                      <button
+                        type="button"
+                        className="chip active"
+                        onClick={() => setTotalAmount(liveValidation.expectedTotal ?? 0)}
+                      >
+                        Pakai Hitungan ({formatIDR(liveValidation.expectedTotal)})
+                      </button>
+                    )}
                 </div>
-                <CurrencyInput
-                  value={totalAmount}
-                  onChange={setTotalAmount}
-                  required
-                  placeholder="0"
-                  style={{ fontSize: 20, fontWeight: 800, background: "#fff" }}
-                />
+                <div className={liveValidation.totalFlagged ? "total-flagged-wrap" : ""}>
+                  <CurrencyInput
+                    value={totalAmount}
+                    onChange={setTotalAmount}
+                    required
+                    placeholder="Tidak terbaca — isi manual"
+                    style={{ fontSize: 20, fontWeight: 800, background: "#fff" }}
+                  />
+                </div>
               </div>
             </div>
 
@@ -551,7 +824,22 @@ export function ScanReceiptModal({
               </div>
             </div>
 
-            <div style={{ display: "flex", gap: 10, marginTop: 18 }}>
+            {/* Step 6: Opt-in consent to save sanitized correction as evaluation test case */}
+            {scanMeta && (
+              <label className="consent-row">
+                <input
+                  type="checkbox"
+                  checked={consentTestCase}
+                  onChange={(e) => setConsentTestCase(e.target.checked)}
+                />
+                <span>
+                  Izinkan simpan koreksi ini (tanpa nomor kartu/member) sebagai data uji
+                  untuk evaluasi akurasi scan struk.
+                </span>
+              </label>
+            )}
+
+            <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
               <button
                 type="button"
                 className="btn-secondary"
@@ -562,8 +850,13 @@ export function ScanReceiptModal({
               <button
                 type="submit"
                 className="btn-primary"
-                disabled={saving || (totalAmount <= 0 && itemsSum <= 0)}
-                style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6 }}
+                disabled={saving || totalAmount <= 0}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 6,
+                }}
               >
                 <Check size={16} />
                 {saving ? "Menyimpan..." : "Simpan Struk & Rincian"}
