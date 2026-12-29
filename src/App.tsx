@@ -20,6 +20,7 @@ import type {
   AnnualSavingUse,
   Budget,
   Category,
+  CategoryType,
   Household,
   HouseholdMember,
   MonthlyBalance,
@@ -32,6 +33,7 @@ import { formatIDR } from "./money";
 import { AnnualPlanView } from "./components/AnnualPlanView";
 import { AuthScreen } from "./components/AuthScreen";
 import { CurrencyInput } from "./components/CurrencyInput";
+import { MonthlyBudgetView } from "./components/MonthlyBudgetView";
 import { RecommendationsTab } from "./components/RecommendationsTab";
 import { TransactionModal } from "./components/TransactionModal";
 import { db } from "./lib/db";
@@ -109,8 +111,6 @@ export default function App() {
 
   const [editingBudgetCat, setEditingBudgetCat] = useState<Category | null>(null);
   const [budgetAmount, setBudgetAmount] = useState(0);
-
-  const [newCategoryName, setNewCategoryName] = useState("");
 
   const reloadLocal = useCallback(async (householdId: string) => {
     const [cats, buds, bals, plans, uses, txs, confs, pendingQueue] = await Promise.all([
@@ -335,15 +335,38 @@ export default function App() {
     [selectedMonth, transactions, categories]
   );
 
+  const incomeBreakdown = useMemo(
+    () => computeCategoryBreakdown(selectedMonth, "income", transactions, categories),
+    [selectedMonth, transactions, categories]
+  );
+
   const payerBreakdown = useMemo(
     () => computePayerBreakdown(selectedMonth, transactions, members),
     [selectedMonth, transactions, members]
   );
 
-  const expenseCategories = useMemo(
-    () => categories.filter((c) => c.type === "expense" && c.is_active),
-    [categories]
+  const previousMonthKey = useMemo(
+    () => shiftMonthKey(selectedMonth, -1),
+    [selectedMonth]
   );
+
+  const hasPreviousMonthBudgets = useMemo(
+    () => budgets.some((b) => b.month === previousMonthKey && b.planned_amount > 0),
+    [budgets, previousMonthKey]
+  );
+
+  const monthBudgetTotals = useMemo(() => {
+    let incomeTotal = 0;
+    let expenseTotal = 0;
+    for (const b of budgets) {
+      if (b.month !== selectedMonth) continue;
+      const cat = categoryMap.get(b.category_id);
+      if (!cat) continue;
+      if (cat.type === "income") incomeTotal += b.planned_amount;
+      else expenseTotal += b.planned_amount;
+    }
+    return { incomeTotal, expenseTotal };
+  }, [budgets, selectedMonth, categoryMap]);
 
   const failedCount = useMemo(
     () =>
@@ -493,17 +516,38 @@ export default function App() {
     if (navigator.onLine) await syncNow(household.id);
   }
 
-  async function handleAddCategory() {
-    if (!household || !newCategoryName.trim()) return;
-    await createCategoryLocal(
-      household.id,
-      newCategoryName.trim(),
-      "expense",
-      expenseCategories.length + 1
-    );
-    setNewCategoryName("");
+  async function handleAddCategory(name: string, type: CategoryType) {
+    if (!household || !name.trim()) return;
+    const countOfType = categories.filter((c) => c.type === type).length;
+    await createCategoryLocal(household.id, name.trim(), type, countOfType + 1);
     await reloadLocal(household.id);
     if (navigator.onLine) await syncNow(household.id);
+  }
+
+  async function handleCopyPreviousMonthBudgets() {
+    if (!household) return;
+    const prevBudgets = budgets.filter(
+      (b) => b.month === previousMonthKey && b.planned_amount > 0
+    );
+    for (const prev of prevBudgets) {
+      const existing = budgets.find(
+        (b) => b.month === selectedMonth && b.category_id === prev.category_id
+      );
+      await saveBudgetLocal(
+        household.id,
+        prev.category_id,
+        selectedMonth,
+        prev.planned_amount,
+        existing
+      );
+    }
+    await reloadLocal(household.id);
+    if (navigator.onLine) await syncNow(household.id);
+    setStatusBanner(
+      `Anggaran dari ${formatMonthLabel(previousMonthKey)} berhasil disalin ke ${formatMonthLabel(
+        selectedMonth
+      )}.`
+    );
   }
 
   async function handleSaveAnnualPlan(
@@ -977,82 +1021,22 @@ export default function App() {
           </div>
 
           {budgetViewMode === "monthly" ? (
-            <>
-              <div className="card">
-                <div style={{ fontSize: 13, color: "var(--ink-secondary)" }}>
-                  Tambah Kategori Pengeluaran Baru
-                </div>
-                <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
-                  <input
-                    className="input"
-                    placeholder="Nama kategori..."
-                    value={newCategoryName}
-                    onChange={(e) => setNewCategoryName(e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={handleAddCategory}
-                  >
-                    Tambah
-                  </button>
-                </div>
-              </div>
-
-              <div className="card">
-                <h2 className="section-title" style={{ marginBottom: 12 }}>
-                  Anggaran Bulanan ({formatMonthLabel(selectedMonth)})
-                </h2>
-                {expenseCategories.map((cat) => {
-                  const budgetRow = budgets.find(
-                    (b) => b.month === selectedMonth && b.category_id === cat.id
-                  );
-                  const planned = budgetRow?.planned_amount ?? 0;
-                  const actual =
-                    expenseBreakdown.find((r) => r.categoryId === cat.id)?.total ?? 0;
-                  const pct = planned > 0 ? Math.round((actual / planned) * 100) : 0;
-                  const barClass =
-                    pct > 100 ? "over" : pct >= 80 ? "warn" : "";
-
-                  return (
-                    <div
-                      key={cat.id}
-                      style={{
-                        padding: "10px 0",
-                        borderBottom: "1px solid var(--border)",
-                        cursor: "pointer",
-                      }}
-                      onClick={() => {
-                        setEditingBudgetCat(cat);
-                        setBudgetAmount(planned);
-                      }}
-                    >
-                      <div
-                        style={{
-                          display: "flex",
-                          justifyContent: "space-between",
-                          fontSize: 13,
-                        }}
-                      >
-                        <strong>{cat.name}</strong>
-                        <span className="tabular">
-                          {formatIDR(actual)} /{" "}
-                          {planned > 0 ? formatIDR(planned) : "Belum diatur"}
-                        </span>
-                      </div>
-                      {planned > 0 && (
-                        <div className="progress-track">
-                          <div
-                            className={`progress-fill ${barClass}`}
-                            style={{ width: `${Math.min(100, pct)}%` }}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </>
+            <MonthlyBudgetView
+              selectedMonth={selectedMonth}
+              categories={categories}
+              budgets={budgets}
+              incomeBreakdown={incomeBreakdown}
+              expenseBreakdown={expenseBreakdown}
+              totalActualIncome={monthSummary.totalIncome}
+              totalActualExpense={monthSummary.totalExpense}
+              hasPreviousMonthBudgets={hasPreviousMonthBudgets}
+              onEditBudget={(cat, currentPlanned) => {
+                setEditingBudgetCat(cat);
+                setBudgetAmount(currentPlanned);
+              }}
+              onAddCategory={handleAddCategory}
+              onCopyPreviousMonth={handleCopyPreviousMonthBudgets}
+            />
           ) : (
             <AnnualPlanView
               year={selectedYear}
@@ -1186,31 +1170,144 @@ export default function App() {
       )}
 
       {/* Budget Edit Modal */}
-      {editingBudgetCat && (
-        <div className="modal-backdrop" onClick={() => setEditingBudgetCat(null)}>
-          <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
-            <h3 style={{ marginTop: 0 }}>Anggaran {editingBudgetCat.name}</h3>
-            <CurrencyInput
-              value={budgetAmount}
-              onChange={setBudgetAmount}
-              showZero
-              placeholder="0"
-            />
-            <div style={{ display: "flex", gap: 10, marginTop: 14 }}>
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => setEditingBudgetCat(null)}
-              >
-                Batal
-              </button>
-              <button type="button" className="btn-primary" onClick={handleSaveBudget}>
-                Simpan Anggaran
-              </button>
+      {editingBudgetCat &&
+        (() => {
+          const currentSaved =
+            budgets.find(
+              (b) => b.month === selectedMonth && b.category_id === editingBudgetCat.id
+            )?.planned_amount ?? 0;
+          const projectedIncome =
+            editingBudgetCat.type === "income"
+              ? monthBudgetTotals.incomeTotal - currentSaved + budgetAmount
+              : monthBudgetTotals.incomeTotal;
+          const projectedExpense =
+            editingBudgetCat.type === "expense"
+              ? monthBudgetTotals.expenseTotal - currentSaved + budgetAmount
+              : monthBudgetTotals.expenseTotal;
+          const projectedDiff = projectedIncome - projectedExpense;
+          const balancingTarget =
+            editingBudgetCat.type === "expense"
+              ? monthBudgetTotals.incomeTotal -
+                (monthBudgetTotals.expenseTotal - currentSaved)
+              : monthBudgetTotals.expenseTotal -
+                (monthBudgetTotals.incomeTotal - currentSaved);
+
+          return (
+            <div className="modal-backdrop" onClick={() => setEditingBudgetCat(null)}>
+              <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 8,
+                    marginBottom: 10,
+                  }}
+                >
+                  <h3 style={{ margin: 0 }}>
+                    {editingBudgetCat.type === "income"
+                      ? "Anggaran Masuk"
+                      : "Anggaran Keluar"}{" "}
+                    · {editingBudgetCat.name}
+                  </h3>
+                </div>
+
+                <CurrencyInput
+                  value={budgetAmount}
+                  onChange={setBudgetAmount}
+                  showZero
+                  placeholder="0"
+                />
+
+                {balancingTarget >= 0 && balancingTarget !== budgetAmount && (
+                  <div style={{ marginTop: 8 }}>
+                    <button
+                      type="button"
+                      className="chip"
+                      onClick={() => setBudgetAmount(balancingTarget)}
+                    >
+                      Sesuaikan agar Balance ({formatIDR(balancingTarget)})
+                    </button>
+                  </div>
+                )}
+
+                <div
+                  className="inspector-box"
+                  style={{ marginTop: 12, padding: 11, fontSize: 12 }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      marginBottom: 4,
+                    }}
+                  >
+                    <span>Total Masuk:</span>
+                    <strong className="tabular" style={{ color: "var(--income)" }}>
+                      +{formatIDR(projectedIncome)}
+                    </strong>
+                  </div>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      marginBottom: 4,
+                    }}
+                  >
+                    <span>Total Keluar:</span>
+                    <strong className="tabular" style={{ color: "var(--expense)" }}>
+                      -{formatIDR(projectedExpense)}
+                    </strong>
+                  </div>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      paddingTop: 6,
+                      borderTop: "1px solid var(--border)",
+                    }}
+                  >
+                    <span>Selisih Balance:</span>
+                    <strong
+                      className="tabular"
+                      style={{
+                        color:
+                          projectedDiff === 0
+                            ? "var(--income)"
+                            : projectedDiff < 0
+                            ? "var(--expense)"
+                            : "var(--warn)",
+                      }}
+                    >
+                      {projectedDiff === 0
+                        ? "Balance (Rp0)"
+                        : projectedDiff > 0
+                        ? `Sisa +${formatIDR(projectedDiff)}`
+                        : `Defisit -${formatIDR(Math.abs(projectedDiff))}`}
+                    </strong>
+                  </div>
+                </div>
+
+                <div style={{ display: "flex", gap: 10, marginTop: 14 }}>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => setEditingBudgetCat(null)}
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={handleSaveBudget}
+                  >
+                    Simpan Anggaran
+                  </button>
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          );
+        })()}
     </div>
   );
 }

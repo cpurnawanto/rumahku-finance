@@ -912,3 +912,7 @@ textarea {
   font-weight: 600;
   color: var(--ink-secondary);
 }
+
+.budget-balance-card {
+  background: linear-gradient(180deg, #ffffff 0%, #f7faf8 100%);
+}
