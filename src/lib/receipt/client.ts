@@ -22,19 +22,26 @@ export interface ScanReceiptApiParams {
 const CLIENT_TOTAL_TIMEOUT_MS = 11_500;
 const USER_GENERIC_SCAN_ERROR = "Gagal memindai, coba lagi";
 
-export async function callScanReceiptApi(
-  params: ScanReceiptApiParams
+class ClientHttpStatusError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function callScanReceiptOnce(
+  params: ScanReceiptApiParams,
+  accessToken: string | undefined
 ): Promise<ReceiptScanResponse> {
   const { preprocessMs, onStage, imageBlob, ...payload } = params;
-  const { data } = await supabase.auth.getSession();
-  const accessToken = data.session?.access_token;
 
   const mergedOptions: ReceiptExtractionOptions = {
     compactJson: true,
     thinkingMinimal: true,
     mediaResolution: "MEDIA_RESOLUTION_MEDIUM",
     streaming: true,
-    totalTimeoutMs: 9_000,
+    totalTimeoutMs: 8_500,
     perAttemptTimeoutMs: 4_500,
     ...payload.options,
   };
@@ -67,7 +74,7 @@ export async function callScanReceiptApi(
 
   const controller = new AbortController();
   const timeoutMs =
-    (mergedOptions.totalTimeoutMs ?? 9_000) + 2_500 || CLIENT_TOTAL_TIMEOUT_MS;
+    (mergedOptions.totalTimeoutMs ?? 8_500) + 2_500 || CLIENT_TOTAL_TIMEOUT_MS;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const fetchStartedAt = performance.now();
 
@@ -89,6 +96,32 @@ export async function callScanReceiptApi(
       let uploadMs: number | null = null;
       let finalResult: ReceiptScanResponse | null = null;
 
+      const processSseBlock = (block: string) => {
+        const eventLine = block.split("\n").find((l) => l.startsWith("event:"));
+        const dataLine = block.split("\n").find((l) => l.startsWith("data:"));
+        if (!dataLine) return;
+
+        const eventName = eventLine ? eventLine.slice(6).trim() : "message";
+        const jsonStr = dataLine.slice(5).trim();
+        if (!jsonStr) return;
+
+        const parsed = JSON.parse(jsonStr) as Record<string, unknown>;
+        if (eventName === "uploaded") {
+          uploadMs = Math.round(performance.now() - fetchStartedAt);
+          onStage?.("uploaded");
+        } else if (eventName === "first_token") {
+          onStage?.("first_token", {
+            firstTokenMs:
+              typeof parsed.firstTokenMs === "number" ? parsed.firstTokenMs : undefined,
+          });
+        } else if (eventName === "error") {
+          console.error("[SCAN_RECEIPT_CLIENT_SSE_ERROR]", parsed.error);
+          throw new ClientHttpStatusError(500, USER_GENERIC_SCAN_ERROR);
+        } else if (eventName === "result") {
+          finalResult = parsed as unknown as ReceiptScanResponse;
+        }
+      };
+
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
@@ -96,46 +129,28 @@ export async function callScanReceiptApi(
 
         const blocks = buffer.split("\n\n");
         buffer = blocks.pop() ?? "";
-
         for (const block of blocks) {
-          const eventLine = block.split("\n").find((l) => l.startsWith("event:"));
-          const dataLine = block.split("\n").find((l) => l.startsWith("data:"));
-          if (!dataLine) continue;
-
-          const eventName = eventLine ? eventLine.slice(6).trim() : "message";
-          const jsonStr = dataLine.slice(5).trim();
-          if (!jsonStr) continue;
-
-          const parsed = JSON.parse(jsonStr) as Record<string, unknown>;
-          if (eventName === "uploaded") {
-            uploadMs = Math.round(performance.now() - fetchStartedAt);
-            onStage?.("uploaded");
-          } else if (eventName === "first_token") {
-            onStage?.("first_token", {
-              firstTokenMs:
-                typeof parsed.firstTokenMs === "number" ? parsed.firstTokenMs : undefined,
-            });
-          } else if (eventName === "error") {
-            console.error("[SCAN_RECEIPT_CLIENT_SSE_ERROR]", parsed.error);
-            throw new Error(USER_GENERIC_SCAN_ERROR);
-          } else if (eventName === "result") {
-            finalResult = parsed as unknown as ReceiptScanResponse;
-          }
+          processSseBlock(block);
         }
+      }
+
+      if (buffer.trim()) {
+        processSseBlock(buffer);
       }
 
       if (!finalResult) {
         console.error("[SCAN_RECEIPT_CLIENT_ERROR] SSE ended without result.");
-        throw new Error(USER_GENERIC_SCAN_ERROR);
+        throw new ClientHttpStatusError(502, USER_GENERIC_SCAN_ERROR);
       }
 
       const clientRoundTripMs = Math.round(performance.now() - fetchStartedAt);
+      const completedResult = finalResult as ReceiptScanResponse;
       return {
-        ...finalResult,
+        ...completedResult,
         timings: {
-          ...finalResult.timings,
-          preprocessMs: preprocessMs ?? finalResult.timings.preprocessMs,
-          uploadMs: uploadMs ?? finalResult.timings.uploadMs,
+          ...completedResult.timings,
+          preprocessMs: preprocessMs ?? completedResult.timings.preprocessMs,
+          uploadMs: uploadMs ?? completedResult.timings.uploadMs,
           totalMs: (preprocessMs ?? 0) + clientRoundTripMs,
         },
       };
@@ -158,13 +173,13 @@ export async function callScanReceiptApi(
         parsed?.error || snippet
       );
       if (resp.status === 401 && parsed?.error) {
-        throw new Error(parsed.error);
+        throw new ClientHttpStatusError(401, parsed.error);
       }
-      throw new Error(USER_GENERIC_SCAN_ERROR);
+      throw new ClientHttpStatusError(resp.status, USER_GENERIC_SCAN_ERROR);
     }
     if (!parsed) {
       console.error("[SCAN_RECEIPT_CLIENT_ERROR] Non-JSON response:", rawText.slice(0, 140));
-      throw new Error(USER_GENERIC_SCAN_ERROR);
+      throw new ClientHttpStatusError(502, USER_GENERIC_SCAN_ERROR);
     }
 
     return {
@@ -176,17 +191,42 @@ export async function callScanReceiptApi(
         totalMs: (preprocessMs ?? 0) + uploadMs,
       },
     };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function callScanReceiptApi(
+  params: ScanReceiptApiParams
+): Promise<ReceiptScanResponse> {
+  const { data } = await supabase.auth.getSession();
+  const accessToken = data.session?.access_token;
+  const startedAt = performance.now();
+
+  try {
+    return await callScanReceiptOnce(params, accessToken);
   } catch (err) {
-    if (err instanceof Error && err.message === USER_GENERIC_SCAN_ERROR) {
-      throw err;
+    const elapsedMs = performance.now() - startedAt;
+    const isAuthError = err instanceof ClientHttpStatusError && err.status === 401;
+    // Automatically absorb 1 quick transient network/cold-start hiccup (< 4.5s) instead of making the user click Coba Lagi
+    if (!isAuthError && elapsedMs < 4_500) {
+      console.warn("[SCAN_RECEIPT_CLIENT_AUTO_RETRY]", Math.round(elapsedMs), err);
+      try {
+        return await callScanReceiptOnce(params, accessToken);
+      } catch (retryErr) {
+        console.error("[SCAN_RECEIPT_CLIENT_EXCEPTION]", retryErr);
+        if (retryErr instanceof ClientHttpStatusError && retryErr.status === 401) {
+          throw retryErr;
+        }
+        throw new Error(USER_GENERIC_SCAN_ERROR);
+      }
     }
+
     console.error("[SCAN_RECEIPT_CLIENT_EXCEPTION]", err);
-    if (err instanceof Error && err.message.includes("Sesi login")) {
+    if (isAuthError && err instanceof Error) {
       throw err;
     }
     throw new Error(USER_GENERIC_SCAN_ERROR);
-  } finally {
-    clearTimeout(timer);
   }
 }
 

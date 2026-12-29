@@ -106,7 +106,8 @@ const COMPACT_RECEIPT_SCHEMA = {
     cat: { type: "STRING", nullable: true, description: "Category" },
     it: {
       type: "ARRAY",
-      description: "Items (no total/tax/discount/change lines)",
+      description:
+        "Purchased items list (put inline HEMAT/DISKON/VOUCHER/POTONGAN totals in disc or deduct from item lt)",
       items: {
         type: "OBJECT",
         properties: {
@@ -121,7 +122,11 @@ const COMPACT_RECEIPT_SCHEMA = {
       },
     },
     sub: { type: "INTEGER", nullable: true },
-    disc: { type: "INTEGER", nullable: true },
+    disc: {
+      type: "INTEGER",
+      nullable: true,
+      description: "Positive total discount/HEMAT/voucher IDR",
+    },
     tax: { type: "INTEGER", nullable: true },
     rnd: { type: "INTEGER", nullable: true },
     tot: { type: "INTEGER", nullable: true, description: "Grand total IDR" },
@@ -186,7 +191,7 @@ function buildInstructionPrompt(
     ? [
         "Ekstrak struk belanja Indonesia ke JSON sesuai skema.",
         "Aturan: jangan mengarang angka (buram=null, u=true+r); abaikan nomor kartu/member/PIN/HP; titik/koma ribuan IDR (,00 diabaikan); tot=Grand Total (bukan Tunai/Kembalian).",
-        "Jika ada diskon/HEMAT per item atau TOTAL HEMAT, pastikan sum(it.lt) - disc + tax + rnd = tot; barang timbangan gram: isi q dalam gram atau kg konsisten dengan harga.",
+        "PENTING DISKON/VOUCHER/HEMAT: Cek baris potongan di dalam daftar barang (mis. 'HEMAT -4.190', 'DISKON', 'VOUCHER', 'PROMO') serta 'Hemat Produk'/'Total Hemat' di footer. Jumlahkan potongan sebagai angka POSITIF ke disc (jangan dihitung ganda), atau kurangkan langsung ke lt item terkait dengan disc=0. Barang timbangan gram: q dalam gram/kg konsisten dengan harga. Wajib: sum(it.lt) - disc + tax + rnd = tot.",
         `Pilih cat dari: [${categoryList}].`,
       ]
     : [

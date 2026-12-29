@@ -136,28 +136,77 @@ function toSafeQtyOrNull(val: unknown): number | null {
   return Number(num.toFixed(3));
 }
 
+const DISCOUNT_LINE_RE =
+  /\b(hemat(?:\s+produk)?|diskon|disc\.?|voucher|potongan(?:\s+harga)?|kupon|cashback|rebate|total\s+hemat(?:\s+member)?)\b/i;
+
+function isInlineDiscountRow(name: string, lineTotal: number | null): boolean {
+  if (lineTotal !== null && lineTotal < 0) return true;
+  if (DISCOUNT_LINE_RE.test(name) && lineTotal !== null && lineTotal > 0) {
+    // Only treat positive-printed discount rows as discounts when the name itself is a discount/voucher label
+    return /^\s*(?:hemat|diskon|disc\.?|voucher|potongan|kupon|cashback|rebate|total\s+hemat)/i.test(
+      name
+    );
+  }
+  return false;
+}
+
 export function sanitizeExtractedReceipt(raw: ExtractedReceipt): ExtractedReceipt {
   const cleanDate =
     raw.transaction_date && /^\d{4}-\d{2}-\d{2}$/.test(raw.transaction_date.trim())
       ? raw.transaction_date.trim()
       : null;
 
-  const cleanItems: ExtractedReceiptItem[] = (Array.isArray(raw.items) ? raw.items : []).map(
-    (item) => {
-      const lineTotal = toSafeIntOrNull(item.line_total);
-      const unitPrice = toSafeIntOrNull(item.unit_price);
-      const qty = toSafeQtyOrNull(item.qty);
-      const uncertain = Boolean(item.uncertain) || lineTotal === null;
-      return {
-        name: maskSensitiveText(String(item.name ?? "")),
-        qty,
-        unit_price: unitPrice,
-        line_total: lineTotal,
-        uncertain,
-        reason: item.reason ? maskSensitiveText(String(item.reason)) : null,
-      };
+  const rawItems = Array.isArray(raw.items) ? raw.items : [];
+  const cleanItems: ExtractedReceiptItem[] = [];
+  let inlineDiscountSum = 0;
+
+  for (const item of rawItems) {
+    const rawName = maskSensitiveText(String(item.name ?? ""));
+    const rawLineTotal = toSafeIntOrNull(item.line_total);
+
+    if (isInlineDiscountRow(rawName, rawLineTotal)) {
+      if (rawLineTotal !== null && rawLineTotal !== 0) {
+        inlineDiscountSum += Math.abs(rawLineTotal);
+      }
+      continue;
     }
-  );
+
+    const lineTotal = rawLineTotal;
+    const unitPrice = toSafeIntOrNull(item.unit_price);
+    const qty = toSafeQtyOrNull(item.qty);
+    const uncertain = Boolean(item.uncertain) || lineTotal === null;
+    cleanItems.push({
+      name: rawName,
+      qty,
+      unit_price: unitPrice,
+      line_total: lineTotal,
+      uncertain,
+      reason: item.reason ? maskSensitiveText(String(item.reason)) : null,
+    });
+  }
+
+  const rawDiscount = toSafeIntOrNull(raw.discount_total);
+  const absRawDiscount = rawDiscount !== null ? Math.abs(rawDiscount) : null;
+  const taxAndService = toSafeIntOrNull(raw.tax_and_service);
+  const rounding = toSafeIntOrNull(raw.rounding);
+  const total = toSafeIntOrNull(raw.total);
+
+  let finalDiscount = absRawDiscount;
+  if (inlineDiscountSum > 0) {
+    if (!absRawDiscount || absRawDiscount === 0) {
+      finalDiscount = inlineDiscountSum;
+    } else if (total !== null) {
+      const itemsSum = cleanItems.reduce((acc, it) => acc + (it.line_total ?? 0), 0);
+      const baseAdd = (taxAndService ?? 0) + (rounding ?? 0);
+      const diffExisting = Math.abs(total - (itemsSum - absRawDiscount + baseAdd));
+      const diffCombined = Math.abs(
+        total - (itemsSum - (absRawDiscount + inlineDiscountSum) + baseAdd)
+      );
+      if (diffCombined < diffExisting && diffCombined <= 100) {
+        finalDiscount = absRawDiscount + inlineDiscountSum;
+      }
+    }
+  }
 
   return {
     merchant: raw.merchant ? maskSensitiveText(String(raw.merchant)) : null,
@@ -165,10 +214,10 @@ export function sanitizeExtractedReceipt(raw: ExtractedReceipt): ExtractedReceip
     currency: "IDR",
     items: cleanItems,
     subtotal: toSafeIntOrNull(raw.subtotal),
-    discount_total: toSafeIntOrNull(raw.discount_total),
-    tax_and_service: toSafeIntOrNull(raw.tax_and_service),
-    rounding: toSafeIntOrNull(raw.rounding),
-    total: toSafeIntOrNull(raw.total),
+    discount_total: finalDiscount,
+    tax_and_service: taxAndService,
+    rounding,
+    total,
     suggested_category: raw.suggested_category
       ? String(raw.suggested_category).trim()
       : null,
@@ -248,10 +297,18 @@ export function validateReceiptArithmetic(
   if (receipt.items.length > 0 && !hasNullLineTotal) {
     expectedTotal = itemsSum - discount + taxAndService + rounding;
 
-    if (receipt.subtotal !== null && Math.abs(itemsSum - receipt.subtotal) > TOTAL_TOLERANCE_IDR) {
-      issues.push(
-        `Jumlah rincian item (${itemsSum}) berbeda dengan subtotal tercetak (${receipt.subtotal}).`
-      );
+    if (receipt.subtotal !== null) {
+      const matchesGrossSubtotal =
+        Math.abs(itemsSum - receipt.subtotal) <= TOTAL_TOLERANCE_IDR;
+      // Supermarkets like Super Indo print "Sub Total" net after inline HEMAT/discount
+      const matchesNetSubtotal =
+        discount > 0 &&
+        Math.abs(itemsSum - discount - receipt.subtotal) <= TOTAL_TOLERANCE_IDR;
+      if (!matchesGrossSubtotal && !matchesNetSubtotal) {
+        issues.push(
+          `Jumlah rincian item (${itemsSum}) berbeda dengan subtotal tercetak (${receipt.subtotal}).`
+        );
+      }
     }
 
     if (receipt.total !== null) {

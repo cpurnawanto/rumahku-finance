@@ -77,6 +77,7 @@ export function ScanReceiptModal({
     mimeType: "image/webp" | "image/jpeg";
     previewUrl: string;
     preprocessMs: number;
+    isTallReceipt: boolean;
   } | null>(null);
   const [captureError, setCaptureError] = useState<string | null>(null);
   const [scanNotice, setScanNotice] = useState<string | null>(null);
@@ -218,6 +219,7 @@ export function ScanReceiptModal({
     mimeType: "image/webp" | "image/jpeg";
     previewUrl: string;
     preprocessMs: number;
+    isTallReceipt: boolean;
   }) {
     setCaptureError(null);
     setScanNotice(null);
@@ -233,6 +235,9 @@ export function ScanReceiptModal({
         mimeType: img.mimeType,
         categories: expenseCategories.map((c) => c.name),
         preprocessMs: img.preprocessMs,
+        options: img.isTallReceipt
+          ? { mediaResolution: "MEDIA_RESOLUTION_HIGH" }
+          : undefined,
         onStage: (stage) => {
           if (stage === "uploaded") {
             setProgress(58);
@@ -282,6 +287,7 @@ export function ScanReceiptModal({
         mimeType: processed.mimeType,
         previewUrl: previewUrlLocal,
         preprocessMs: processed.preprocessMs,
+        isTallReceipt: processed.height / Math.max(1, processed.width) >= 2.2,
       };
       setLastProcessedImage(cached);
       await runImageScan(cached);
@@ -873,31 +879,32 @@ export function ScanReceiptModal({
                 </div>
               )}
 
-              {(discountTotal > 0 || taxAndService > 0 || rounding !== 0) && (
-                <>
-                  <div className="receipt-dash-divider" />
-                  <div style={{ fontSize: 12, color: "var(--night-soft)", display: "flex", flexDirection: "column", gap: 4 }}>
-                    {discountTotal > 0 && (
-                      <div style={{ display: "flex", justifyContent: "space-between" }}>
-                        <span>Diskon / Potongan</span>
-                        <span className="tabular">-{formatIDR(discountTotal)}</span>
-                      </div>
-                    )}
-                    {taxAndService > 0 && (
-                      <div style={{ display: "flex", justifyContent: "space-between" }}>
-                        <span>Pajak / Service</span>
-                        <span className="tabular">+{formatIDR(taxAndService)}</span>
-                      </div>
-                    )}
-                    {rounding !== 0 && (
-                      <div style={{ display: "flex", justifyContent: "space-between" }}>
-                        <span>Pembulatan</span>
-                        <span className="tabular">{formatIDR(rounding)}</span>
-                      </div>
-                    )}
+              <div className="receipt-dash-divider" />
+              <div style={{ fontSize: 12, color: "var(--night-soft)", display: "flex", flexDirection: "column", gap: 6 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                  <span>Diskon / Voucher / Hemat</span>
+                  <div style={{ width: 145 }}>
+                    <CurrencyInput
+                      value={discountTotal}
+                      onChange={setDiscountTotal}
+                      placeholder="0"
+                      style={{ padding: "6px 8px 6px 32px", fontSize: 12 }}
+                    />
                   </div>
-                </>
-              )}
+                </div>
+                {taxAndService > 0 && (
+                  <div style={{ display: "flex", justifyContent: "space-between" }}>
+                    <span>Pajak / Service</span>
+                    <span className="tabular">+{formatIDR(taxAndService)}</span>
+                  </div>
+                )}
+                {rounding !== 0 && (
+                  <div style={{ display: "flex", justifyContent: "space-between" }}>
+                    <span>Pembulatan</span>
+                    <span className="tabular">{formatIDR(rounding)}</span>
+                  </div>
+                )}
+              </div>
 
               <div className="receipt-dash-divider" />
 

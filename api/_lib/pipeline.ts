@@ -6,8 +6,8 @@ import {
   type ReceiptScanResponse,
 } from "./receiptCore.js";
 
-const DEFAULT_TOTAL_BUDGET_MS = 9_000;
-const MIN_RETRY_BUDGET_MS = 2_200;
+const DEFAULT_TOTAL_BUDGET_MS = 8_500;
+const MIN_RETRY_BUDGET_MS = 3_000;
 
 /**
  * Runs a ReceiptExtractor with strict schema sanitization, arithmetic verification,
@@ -28,7 +28,7 @@ export async function extractReceiptWithValidation(
   // Attempt 1
   const first = await extractor.extract({
     ...input,
-    remainingBudgetMs: totalBudgetMs,
+    remainingBudgetMs: input.remainingBudgetMs ?? totalBudgetMs,
   });
   if (typeof first.estimatedCostUsd === "number") {
     totalCostUsd = first.estimatedCostUsd;
@@ -53,7 +53,7 @@ export async function extractReceiptWithValidation(
       const second = await extractor.extract({
         ...input,
         retryHint: validation.summaryForRetry,
-        remainingBudgetMs: remainingAfterFirst,
+        remainingBudgetMs: Math.min(remainingAfterFirst, 4_200),
         options: {
           ...input.options,
           // Upgrade Pass 2 visual resolution to crisp tiled HIGH when Pass 1 has arithmetic mismatch

@@ -137,14 +137,23 @@ async function verifyAuthenticatedUser(authHeader: string | undefined): Promise<
   const token = authHeader.slice(7).trim();
   if (!token) return false;
 
-  const resp = await fetch(`${supabaseUrl}/auth/v1/user`, {
-    method: "GET",
-    headers: {
-      apikey: supabaseAnonKey,
-      Authorization: `Bearer ${token}`,
-    },
-  });
-  return resp.ok;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2_000);
+  try {
+    const resp = await fetch(`${supabaseUrl}/auth/v1/user`, {
+      method: "GET",
+      signal: controller.signal,
+      headers: {
+        apikey: supabaseAnonKey,
+        Authorization: `Bearer ${token}`,
+      },
+    });
+    return resp.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function sendSse(res: ApiResponse, event: string, data: unknown): void {
@@ -152,6 +161,7 @@ function sendSse(res: ApiResponse, event: string, data: unknown): void {
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
+  const handlerStartedAt = Date.now();
   const rawAccept = req.headers.accept;
   const acceptHeader = Array.isArray(rawAccept) ? rawAccept[0] : rawAccept ?? "";
   const wantsSse =
@@ -178,15 +188,6 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       return;
     }
 
-    const rawAuth = req.headers.authorization;
-    const authHeader = Array.isArray(rawAuth) ? rawAuth[0] : rawAuth;
-    const isAuthed = await verifyAuthenticatedUser(authHeader);
-    if (!isAuthed) {
-      res.setHeader?.("Content-Type", "application/json; charset=utf-8");
-      res.status(401).json({ error: "Sesi login tidak valid. Silakan masuk ulang." });
-      return;
-    }
-
     const apiKey = (process.env.GEMINI_API_KEY || "").trim();
     if (!apiKey) {
       console.error("[SCAN_RECEIPT_ERROR] GEMINI_API_KEY belum diatur di server.");
@@ -195,7 +196,18 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       return;
     }
 
-    const parsedReq = await readScanRequest(req);
+    const rawAuth = req.headers.authorization;
+    const authHeader = Array.isArray(rawAuth) ? rawAuth[0] : rawAuth;
+    const [isAuthed, parsedReq] = await Promise.all([
+      verifyAuthenticatedUser(authHeader),
+      readScanRequest(req),
+    ]);
+    if (!isAuthed) {
+      res.setHeader?.("Content-Type", "application/json; charset=utf-8");
+      res.status(401).json({ error: "Sesi login tidak valid. Silakan masuk ulang." });
+      return;
+    }
+
     const { categories, imageBase64, mimeType, rawText, options } = parsedReq;
 
     const requestedExtractor =
@@ -218,12 +230,17 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       res.setHeader?.("Content-Type", "application/json; charset=utf-8");
     }
 
+    const elapsedBeforeGeminiMs = Date.now() - handlerStartedAt;
+    // Keep total handler wall time safely inside Vercel's 10s limit
+    const remainingWallBudgetMs = Math.max(2_500, 8_800 - elapsedBeforeGeminiMs);
+
     const result = await extractReceiptWithValidation(extractor, {
       imageBase64,
       mimeType,
       rawText,
       categories,
       options,
+      remainingBudgetMs: remainingWallBudgetMs,
       onFirstToken: wantsSse
         ? (elapsedMs) => sendSse(res, "first_token", { firstTokenMs: elapsedMs })
         : undefined,
