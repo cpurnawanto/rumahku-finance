@@ -38,12 +38,38 @@ export type ReceiptExtractorId =
   | "paddleocr-gemini-text"
   | "text-fallback";
 
+export type MediaResolutionOption =
+  | "MEDIA_RESOLUTION_UNSPECIFIED"
+  | "MEDIA_RESOLUTION_LOW"
+  | "MEDIA_RESOLUTION_MEDIUM"
+  | "MEDIA_RESOLUTION_HIGH";
+
+export interface ReceiptExtractionOptions {
+  compactJson?: boolean;
+  thinkingMinimal?: boolean;
+  mediaResolution?: MediaResolutionOption;
+  streaming?: boolean;
+  totalTimeoutMs?: number;
+  perAttemptTimeoutMs?: number;
+}
+
+export interface ReceiptStageTimings {
+  preprocessMs: number | null;
+  uploadMs: number | null;
+  firstTokenMs: number | null;
+  responseCompleteMs: number;
+  validationMs: number;
+  totalMs: number;
+}
+
 export interface ReceiptScanResponse {
   extractor: ReceiptExtractorId;
   model: string;
+  fallbackUsed: boolean;
   attempts: number;
   latencyMs: number;
   estimatedCostUsd: number | null;
+  timings: ReceiptStageTimings;
   receipt: ExtractedReceipt;
   validation: ArithmeticValidationResult;
   needsReview: boolean;

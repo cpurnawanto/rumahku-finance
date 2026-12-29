@@ -112,7 +112,8 @@ async function readExifOrientation(file: File): Promise<number> {
 
 async function loadImageUprightCanvas(
   file: File,
-  orientation: number
+  orientation: number,
+  maxDim = 1100
 ): Promise<HTMLCanvasElement> {
   const objectUrl = URL.createObjectURL(file);
   try {
@@ -124,7 +125,6 @@ async function loadImageUprightCanvas(
       el.src = objectUrl;
     });
 
-    const maxDim = 1150;
     const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
     const rawW = Math.max(1, Math.round(img.width * scale));
     const rawH = Math.max(1, Math.round(img.height * scale));
@@ -296,11 +296,24 @@ function estimateDeskewAngle(cv: CvInstance, grayMat: CvInstance): number {
  * 4. Deskew tilted text lines
  * 5. Apply gentle CLAHE luminance contrast enhancement WITHOUT aggressive binarization
  */
+export interface OpenCVPreprocessOptions {
+  maxInputDim?: number;
+  maxOutputWidth?: number;
+  jpegQuality?: number;
+  enablePerspectiveCrop?: boolean;
+}
+
 export async function preprocessReceiptWithOpenCV(
-  file: File
+  file: File,
+  opts: OpenCVPreprocessOptions = {}
 ): Promise<PreprocessedReceiptImage> {
+  const maxDim = opts.maxInputDim ?? 1100;
+  const maxOutW = opts.maxOutputWidth ?? 896;
+  const jpegQuality = opts.jpegQuality ?? 0.78;
+  const enablePerspectiveCrop = opts.enablePerspectiveCrop ?? true;
+
   const exifOrientation = await readExifOrientation(file);
-  const uprightCanvas = await loadImageUprightCanvas(file, exifOrientation);
+  const uprightCanvas = await loadImageUprightCanvas(file, exifOrientation, maxDim);
 
   if (uprightCanvas.width < 220 || uprightCanvas.height < 220) {
     throw new ReceiptImageError(
@@ -376,7 +389,7 @@ export async function preprocessReceiptWithOpenCV(
     }
 
     // 2. Apply 4-point perspective correction if a clean receipt quad was found
-    if (bestQuad) {
+    if (enablePerspectiveCrop && bestQuad) {
       const [tl, tr, br, bl] = orderQuadPoints(bestQuad);
       const targetW = Math.round(Math.max(dist(br, bl), dist(tr, tl)));
       const targetH = Math.round(Math.max(dist(tr, br), dist(tl, bl)));
@@ -511,9 +524,8 @@ export async function preprocessReceiptWithOpenCV(
         enhancedL.delete();
       }
 
-      // Resize final output to maxWidth 1024 for fast upload & sharp vision tokens
+      // Resize final output to maxOutW for fast upload & balanced vision tokens
       const outCanvas = document.createElement("canvas");
-      const maxOutW = 1024;
       if (finalRgb.cols > maxOutW) {
         const outH = Math.round((finalRgb.rows * maxOutW) / finalRgb.cols);
         const resizedOut = new cv.Mat();
@@ -531,7 +543,7 @@ export async function preprocessReceiptWithOpenCV(
         cv.imshow(outCanvas, finalRgb);
       }
 
-      const previewDataUrl = outCanvas.toDataURL("image/jpeg", 0.8);
+      const previewDataUrl = outCanvas.toDataURL("image/jpeg", jpegQuality);
       const base64 = previewDataUrl.replace(/^data:image\/jpeg;base64,/, "");
 
       return {

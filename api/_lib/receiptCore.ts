@@ -38,12 +38,39 @@ export type ReceiptExtractorId =
   | "paddleocr-gemini-text"
   | "text-fallback";
 
+export type MediaResolutionOption =
+  | "MEDIA_RESOLUTION_UNSPECIFIED"
+  | "MEDIA_RESOLUTION_LOW"
+  | "MEDIA_RESOLUTION_MEDIUM"
+  | "MEDIA_RESOLUTION_HIGH";
+
+export interface ReceiptExtractionOptions {
+  compactJson?: boolean;
+  thinkingMinimal?: boolean;
+  mediaResolution?: MediaResolutionOption;
+  streaming?: boolean;
+  totalTimeoutMs?: number;
+  perAttemptTimeoutMs?: number;
+  skipRetryOnTimeout?: boolean;
+}
+
+export interface ReceiptStageTimings {
+  preprocessMs: number | null;
+  uploadMs: number | null;
+  firstTokenMs: number | null;
+  responseCompleteMs: number;
+  validationMs: number;
+  totalMs: number;
+}
+
 export interface ReceiptScanResponse {
   extractor: ReceiptExtractorId;
   model: string;
+  fallbackUsed: boolean;
   attempts: number;
   latencyMs: number;
   estimatedCostUsd: number | null;
+  timings: ReceiptStageTimings;
   receipt: ExtractedReceipt;
   validation: ArithmeticValidationResult;
   needsReview: boolean;
@@ -55,11 +82,17 @@ export interface ReceiptExtractInput {
   rawText?: string;
   categories: string[];
   retryHint?: string;
+  options?: ReceiptExtractionOptions;
+  remainingBudgetMs?: number;
+  onFirstToken?: (elapsedMs: number) => void;
 }
 
 export interface ReceiptExtractOutput {
   receipt: ExtractedReceipt;
   model: string;
+  fallbackUsed?: boolean;
+  firstTokenMs?: number | null;
+  responseCompleteMs?: number;
   inputTokens?: number;
   outputTokens?: number;
   estimatedCostUsd?: number | null;
@@ -252,4 +285,3 @@ export function validateReceiptArithmetic(
     summaryForRetry,
   };
 }
-

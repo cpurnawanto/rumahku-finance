@@ -34,6 +34,7 @@ import {
   validateReceiptArithmetic,
   type ExtractedReceipt,
   type ReceiptScanResponse,
+  type ReceiptStageTimings,
 } from "../lib/receipt/schema";
 import { CurrencyInput } from "./CurrencyInput";
 
@@ -78,9 +79,9 @@ export function ScanReceiptModal({
   const [scanMeta, setScanMeta] = useState<{
     extractor: string;
     model: string;
+    fallbackUsed: boolean;
     attempts: number;
-    latencyMs: number;
-    preprocessMs?: number;
+    timings: ReceiptStageTimings;
     rawExtracted: ExtractedReceipt;
   } | null>(null);
 
@@ -150,14 +151,14 @@ export function ScanReceiptModal({
 
   if (!open) return null;
 
-  function applyApiResponse(res: ReceiptScanResponse, preprocessMs?: number) {
+  function applyApiResponse(res: ReceiptScanResponse) {
     const r = res.receipt;
     setScanMeta({
       extractor: res.extractor,
       model: res.model,
+      fallbackUsed: Boolean(res.fallbackUsed),
       attempts: res.attempts,
-      latencyMs: res.latencyMs,
-      preprocessMs,
+      timings: res.timings,
       rawExtracted: r,
     });
 
@@ -212,18 +213,28 @@ export function ScanReceiptModal({
       const processed = await preprocessReceiptWithOpenCV(file);
       const preprocessMs = Math.round(performance.now() - t0);
       setPreviewUrl(processed.previewDataUrl);
-      setProgress(48);
-      setProgressLabel("Membaca rincian struk (Gemini Flash-Lite)...");
+      setProgress(38);
+      setProgressLabel("Mengunggah foto struk...");
 
       const result = await callScanReceiptApi({
         extractor: "gemini-vision",
         imageBase64: processed.base64,
         mimeType: processed.mimeType,
         categories: expenseCategories.map((c) => c.name),
+        preprocessMs,
+        onStage: (stage) => {
+          if (stage === "uploaded") {
+            setProgress(58);
+            setProgressLabel("Menunggu token pertama Gemini...");
+          } else if (stage === "first_token") {
+            setProgress(82);
+            setProgressLabel("Menyusun rincian JSON...");
+          }
+        },
       });
 
       setProgress(100);
-      applyApiResponse(result, preprocessMs);
+      applyApiResponse(result);
     } catch (err) {
       if (err instanceof ReceiptImageError) {
         setCaptureError(err.message);
@@ -512,6 +523,32 @@ export function ScanReceiptModal({
 
         {step === "scanning" && (
           <div className="receipt-cream-card" style={{ textAlign: "center", padding: 22 }}>
+            {scanMeta && (
+              <div
+                className="tabular"
+                style={{
+                  fontSize: 11,
+                  color: "var(--ink-tertiary)",
+                  marginBottom: 10,
+                  display: "flex",
+                  flexWrap: "wrap",
+                  gap: "4px 10px",
+                }}
+              >
+                {scanMeta.timings.preprocessMs !== null && (
+                  <span>Praproses {(scanMeta.timings.preprocessMs / 1000).toFixed(2)}s</span>
+                )}
+                {scanMeta.timings.uploadMs !== null && (
+                  <span>Upload {(scanMeta.timings.uploadMs / 1000).toFixed(2)}s</span>
+                )}
+                {scanMeta.timings.firstTokenMs !== null && (
+                  <span>Token 1 {(scanMeta.timings.firstTokenMs / 1000).toFixed(2)}s</span>
+                )}
+                <span>Selesai {(scanMeta.timings.responseCompleteMs / 1000).toFixed(2)}s</span>
+                <span>Validasi {scanMeta.timings.validationMs}ms</span>
+              </div>
+            )}
+
             {previewUrl && (
               <img
                 src={previewUrl}
@@ -555,11 +592,9 @@ export function ScanReceiptModal({
                 <span>
                   Validasi aritmetika cocok ({formatIDR(liveValidation.itemsSum)}
                   {scanMeta
-                    ? ` · ${scanMeta.model}${
-                        scanMeta.preprocessMs !== undefined
-                          ? ` · OpenCV ${(scanMeta.preprocessMs / 1000).toFixed(1)}s`
-                          : ""
-                      } · AI ${(scanMeta.latencyMs / 1000).toFixed(1)}s`
+                    ? ` · ${scanMeta.model}${scanMeta.fallbackUsed ? " (fallback)" : ""} · ${(
+                        scanMeta.timings.totalMs / 1000
+                      ).toFixed(1)}s`
                     : ""}
                   ).
                 </span>
@@ -577,6 +612,32 @@ export function ScanReceiptModal({
                     </ul>
                   </div>
                 </div>
+              </div>
+            )}
+
+            {scanMeta && (
+              <div
+                className="tabular"
+                style={{
+                  fontSize: 11,
+                  color: "var(--ink-tertiary)",
+                  marginBottom: 10,
+                  display: "flex",
+                  flexWrap: "wrap",
+                  gap: "4px 10px",
+                }}
+              >
+                {scanMeta.timings.preprocessMs !== null && (
+                  <span>Praproses {(scanMeta.timings.preprocessMs / 1000).toFixed(2)}s</span>
+                )}
+                {scanMeta.timings.uploadMs !== null && (
+                  <span>Upload {(scanMeta.timings.uploadMs / 1000).toFixed(2)}s</span>
+                )}
+                {scanMeta.timings.firstTokenMs !== null && (
+                  <span>Token 1 {(scanMeta.timings.firstTokenMs / 1000).toFixed(2)}s</span>
+                )}
+                <span>Selesai {(scanMeta.timings.responseCompleteMs / 1000).toFixed(2)}s</span>
+                <span>Validasi {scanMeta.timings.validationMs}ms</span>
               </div>
             )}
 

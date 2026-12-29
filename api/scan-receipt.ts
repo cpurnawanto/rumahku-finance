@@ -4,7 +4,10 @@ import {
   PaddleOcrGeminiTextExtractor,
 } from "./_lib/geminiExtractors.js";
 import { extractReceiptWithValidation } from "./_lib/pipeline.js";
-import type { ReceiptExtractor } from "./_lib/receiptCore.js";
+import type {
+  ReceiptExtractionOptions,
+  ReceiptExtractor,
+} from "./_lib/receiptCore.js";
 
 interface ApiRequest extends Partial<IncomingMessage> {
   method?: string;
@@ -16,6 +19,9 @@ interface ApiResponse {
   setHeader?(name: string, value: string): void;
   status(code: number): ApiResponse;
   json(payload: unknown): void;
+  write?(chunk: string): boolean;
+  end?(chunk?: string): void;
+  flushHeaders?(): void;
 }
 
 async function readJsonBody(req: ApiRequest): Promise<Record<string, unknown>> {
@@ -67,11 +73,19 @@ async function verifyAuthenticatedUser(authHeader: string | undefined): Promise<
   return resp.ok;
 }
 
+function sendSse(res: ApiResponse, event: string, data: unknown): void {
+  res.write?.(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
 export default async function handler(req: ApiRequest, res: ApiResponse) {
-  res.setHeader?.("Content-Type", "application/json; charset=utf-8");
+  const rawAccept = req.headers.accept;
+  const acceptHeader = Array.isArray(rawAccept) ? rawAccept[0] : rawAccept ?? "";
+  const wantsSse =
+    acceptHeader.includes("text/event-stream") && typeof res.write === "function";
 
   try {
     if (req.method === "GET") {
+      res.setHeader?.("Content-Type", "application/json; charset=utf-8");
       res.status(200).json({
         ok: true,
         hasGeminiKey: Boolean((process.env.GEMINI_API_KEY || "").trim()),
@@ -82,6 +96,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     }
 
     if (req.method !== "POST") {
+      res.setHeader?.("Content-Type", "application/json; charset=utf-8");
       res.status(405).json({ error: "Method not allowed" });
       return;
     }
@@ -90,12 +105,14 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     const authHeader = Array.isArray(rawAuth) ? rawAuth[0] : rawAuth;
     const isAuthed = await verifyAuthenticatedUser(authHeader);
     if (!isAuthed) {
+      res.setHeader?.("Content-Type", "application/json; charset=utf-8");
       res.status(401).json({ error: "Sesi login tidak valid. Silakan masuk ulang." });
       return;
     }
 
     const apiKey = (process.env.GEMINI_API_KEY || "").trim();
     if (!apiKey) {
+      res.setHeader?.("Content-Type", "application/json; charset=utf-8");
       res.status(500).json({
         error:
           "GEMINI_API_KEY belum diatur di server Vercel (Settings -> Environment Variables).",
@@ -111,6 +128,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       typeof body.imageBase64 === "string" ? body.imageBase64 : undefined;
     const mimeType = typeof body.mimeType === "string" ? body.mimeType : undefined;
     const rawText = typeof body.rawText === "string" ? body.rawText : undefined;
+    const options =
+      body.options && typeof body.options === "object"
+        ? (body.options as ReceiptExtractionOptions)
+        : undefined;
 
     const requestedExtractor =
       body.extractor === "paddleocr-gemini-text" || (rawText && !imageBase64)
@@ -122,17 +143,43 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         ? new PaddleOcrGeminiTextExtractor(apiKey)
         : new GeminiVisionExtractor(apiKey);
 
+    if (wantsSse) {
+      // Flush SSE headers immediately so client can measure exact upload completion
+      res.setHeader?.("Content-Type", "text/event-stream; charset=utf-8");
+      res.setHeader?.("Cache-Control", "no-cache, no-transform");
+      res.setHeader?.("Connection", "keep-alive");
+      res.flushHeaders?.();
+      sendSse(res, "uploaded", { serverReceivedAt: Date.now() });
+    } else {
+      res.setHeader?.("Content-Type", "application/json; charset=utf-8");
+    }
+
     const result = await extractReceiptWithValidation(extractor, {
       imageBase64,
       mimeType,
       rawText,
       categories,
+      options,
+      onFirstToken: wantsSse
+        ? (elapsedMs) => sendSse(res, "first_token", { firstTokenMs: elapsedMs })
+        : undefined,
     });
 
-    res.status(200).json(result);
+    if (wantsSse) {
+      sendSse(res, "result", result);
+      res.end?.();
+    } else {
+      res.status(200).json(result);
+    }
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Gagal memproses ekstraksi struk.";
-    res.status(500).json({ error: message });
+    if (wantsSse) {
+      sendSse(res, "error", { error: message });
+      res.end?.();
+    } else {
+      res.setHeader?.("Content-Type", "application/json; charset=utf-8");
+      res.status(500).json({ error: message });
+    }
   }
 }

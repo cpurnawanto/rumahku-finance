@@ -696,7 +696,7 @@ export function RecommendationsTab({
           <div>
             <div style={{ fontSize: 14, fontWeight: 700 }}>{currentUserName}</div>
             <div style={{ fontSize: 12, color: "var(--ink-secondary)" }}>
-              {currentUserEmail} · v0.4.2
+              {currentUserEmail} · v0.5.0
             </div>
           </div>
           <div style={{ display: "flex", gap: 8 }}>
