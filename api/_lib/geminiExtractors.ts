@@ -1,68 +1,69 @@
-import { GoogleGenAI, Type, type Schema } from "@google/genai";
-import type {
-  ReceiptExtractInput,
-  ReceiptExtractOutput,
-  ReceiptExtractor,
-} from "../../src/lib/receipt/extractor";
 import {
   sanitizeExtractedReceipt,
   type ExtractedReceipt,
-} from "../../src/lib/receipt/schema";
+  type ReceiptExtractInput,
+  type ReceiptExtractOutput,
+  type ReceiptExtractor,
+} from "./receiptCore.js";
 
 const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
 const FALLBACK_GEMINI_MODEL = "gemini-2.5-flash";
 
-const RECEIPT_RESPONSE_SCHEMA: Schema = {
-  type: Type.OBJECT,
+const RECEIPT_RESPONSE_SCHEMA = {
+  type: "OBJECT",
   properties: {
     merchant: {
-      type: Type.STRING,
+      type: "STRING",
       nullable: true,
       description:
         "Nama toko/restoran/SPBU pada header struk. Null jika tidak terbaca.",
     },
     transaction_date: {
-      type: Type.STRING,
+      type: "STRING",
       nullable: true,
       description: "Tanggal transaksi format YYYY-MM-DD, atau null jika tidak terbaca.",
     },
     currency: {
-      type: Type.STRING,
+      type: "STRING",
       enum: ["IDR"],
       description: "Mata uang dalam rupiah Indonesia.",
     },
     items: {
-      type: Type.ARRAY,
+      type: "ARRAY",
       description:
         "Daftar baris item belanja (bukan subtotal, diskon, pajak, kembalian, atau total).",
       items: {
-        type: Type.OBJECT,
+        type: "OBJECT",
         properties: {
           name: {
-            type: Type.STRING,
+            type: "STRING",
             description: "Nama barang/layanan tanpa nomor kartu/member.",
           },
           qty: {
-            type: Type.NUMBER,
+            type: "NUMBER",
             nullable: true,
-            description: "Kuantitas/jumlah item (desimal diperbolehkan misal liter BBM). Null jika tidak jelas.",
+            description:
+              "Kuantitas/jumlah item (desimal diperbolehkan misal liter BBM). Null jika tidak jelas.",
           },
           unit_price: {
-            type: Type.INTEGER,
+            type: "INTEGER",
             nullable: true,
-            description: "Harga satuan dalam rupiah bulat. Null jika tidak tercantum/tidak terbaca.",
+            description:
+              "Harga satuan dalam rupiah bulat. Null jika tidak tercantum/tidak terbaca.",
           },
           line_total: {
-            type: Type.INTEGER,
+            type: "INTEGER",
             nullable: true,
-            description: "Total harga baris item ini dalam rupiah bulat. Null jika buram/tidak terbaca.",
+            description:
+              "Total harga baris item ini dalam rupiah bulat. Null jika buram/tidak terbaca.",
           },
           uncertain: {
-            type: Type.BOOLEAN,
-            description: "True jika teks/angka pada baris ini buram, terpotong, atau meragukan.",
+            type: "BOOLEAN",
+            description:
+              "True jika teks/angka pada baris ini buram, terpotong, atau meragukan.",
           },
           reason: {
-            type: Type.STRING,
+            type: "STRING",
             nullable: true,
             description: "Alasan keraguan singkat jika uncertain=true, atau null.",
           },
@@ -71,43 +72,47 @@ const RECEIPT_RESPONSE_SCHEMA: Schema = {
       },
     },
     subtotal: {
-      type: Type.INTEGER,
+      type: "INTEGER",
       nullable: true,
       description: "Subtotal sebelum diskon/pajak jika tercetak, selain itu null.",
     },
     discount_total: {
-      type: Type.INTEGER,
+      type: "INTEGER",
       nullable: true,
-      description: "Total potongan/diskon/voucher dalam angka positif rupiah, atau null/0 jika tidak ada.",
+      description:
+        "Total potongan/diskon/voucher dalam angka positif rupiah, atau null/0 jika tidak ada.",
     },
     tax_and_service: {
-      type: Type.INTEGER,
+      type: "INTEGER",
       nullable: true,
-      description: "Total PPN/PB1/pajak/service charge dalam rupiah positif, atau null/0 jika tidak ada.",
+      description:
+        "Total PPN/PB1/pajak/service charge dalam rupiah positif, atau null/0 jika tidak ada.",
     },
     rounding: {
-      type: Type.INTEGER,
+      type: "INTEGER",
       nullable: true,
       description: "Pembulatan struk (boleh negatif atau positif), atau null/0 jika tidak ada.",
     },
     total: {
-      type: Type.INTEGER,
+      type: "INTEGER",
       nullable: true,
-      description: "Grand total belanja yang harus dibayar (bukan Tunai/Bayar/Kembalian). Null jika tidak terbaca.",
+      description:
+        "Grand total belanja yang harus dibayar (bukan Tunai/Bayar/Kembalian). Null jika tidak terbaca.",
     },
     suggested_category: {
-      type: Type.STRING,
+      type: "STRING",
       nullable: true,
-      description: "Salah satu nama kategori dari daftar kategori yang diberikan, atau null.",
+      description:
+        "Salah satu nama kategori dari daftar kategori yang diberikan, atau null.",
     },
     unreadable_fields: {
-      type: Type.ARRAY,
-      items: { type: Type.STRING },
+      type: "ARRAY",
+      items: { type: "STRING" },
       description: "Nama kolom yang tidak bisa dibaca jelas.",
     },
     warnings: {
-      type: Type.ARRAY,
-      items: { type: Type.STRING },
+      type: "ARRAY",
+      items: { type: "STRING" },
       description: "Peringatan singkat bila struk terpotong, miring, atau ada angka ambigu.",
     },
   },
@@ -158,11 +163,10 @@ function estimateGeminiCostUsd(
   outputTokens: number | undefined
 ): number | null {
   if (inputTokens === undefined || outputTokens === undefined) return null;
-  // Rates from Google Gemini Developer API pricing (USD per 1M tokens)
   const isLegacy25 = model.includes("2.5-flash");
   const isLite = model.includes("flash-lite");
-  let inRate = 0.75; // gemini-3.8-flash intro rate (standard $1.50)
-  let outRate = 3.75; // gemini-3.8-flash intro rate (standard $7.50)
+  let inRate = 0.75;
+  let outRate = 3.75;
   if (isLite) {
     inRate = 0.1;
     outRate = 0.4;
@@ -174,45 +178,83 @@ function estimateGeminiCostUsd(
   return Number(usd.toFixed(6));
 }
 
-async function generateWithModelFallback(
-  ai: GoogleGenAI,
-  preferredModel: string,
-  contents: Array<{
-    role: "user";
-    parts: Array<
-      | { text: string }
-      | { inlineData: { mimeType: string; data: string } }
-    >;
-  }>
-) {
-  try {
-    const res = await ai.models.generateContent({
-      model: preferredModel,
-      contents,
-      config: {
+type GeminiPart =
+  | { text: string }
+  | { inline_data: { mime_type: string; data: string } };
+
+interface GeminiRestResponse {
+  candidates?: Array<{
+    content?: {
+      parts?: Array<{ text?: string }>;
+    };
+  }>;
+  usageMetadata?: {
+    promptTokenCount?: number;
+    candidatesTokenCount?: number;
+  };
+  error?: {
+    code?: number;
+    message?: string;
+    status?: string;
+  };
+}
+
+async function callGeminiRest(
+  apiKey: string,
+  model: string,
+  parts: GeminiPart[]
+): Promise<{ rawText: string; usage?: GeminiRestResponse["usageMetadata"] }> {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+    model
+  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  const resp = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      contents: [{ role: "user", parts }],
+      generationConfig: {
         temperature: 0,
         responseMimeType: "application/json",
         responseSchema: RECEIPT_RESPONSE_SCHEMA,
       },
-    });
-    return { res, modelUsed: preferredModel };
+    }),
+  });
+
+  const data = (await resp.json().catch(() => ({}))) as GeminiRestResponse;
+  if (!resp.ok) {
+    const errMsg = data?.error?.message || `HTTP ${resp.status}`;
+    const err = new Error(`Gemini (${model}): ${errMsg}`) as Error & { status?: number };
+    err.status = resp.status;
+    throw err;
+  }
+
+  const rawText =
+    data.candidates?.[0]?.content?.parts?.find((p) => typeof p.text === "string")?.text ?? "";
+  if (!rawText) {
+    throw new Error(`Gemini (${model}) mengembalikan respons kosong.`);
+  }
+  return { rawText, usage: data.usageMetadata };
+}
+
+async function generateWithModelFallback(
+  apiKey: string,
+  preferredModel: string,
+  parts: GeminiPart[]
+) {
+  try {
+    const out = await callGeminiRest(apiKey, preferredModel, parts);
+    return { ...out, modelUsed: preferredModel };
   } catch (err) {
+    const status = (err as { status?: number })?.status;
     const msg = err instanceof Error ? err.message : String(err);
     const shouldFallback =
       preferredModel !== FALLBACK_GEMINI_MODEL &&
-      (/404|not found|not supported|deprecated/i.test(msg));
+      (status === 404 || /404|not found|not supported|deprecated/i.test(msg));
     if (!shouldFallback) throw err;
 
-    const res = await ai.models.generateContent({
-      model: FALLBACK_GEMINI_MODEL,
-      contents,
-      config: {
-        temperature: 0,
-        responseMimeType: "application/json",
-        responseSchema: RECEIPT_RESPONSE_SCHEMA,
-      },
-    });
-    return { res, modelUsed: FALLBACK_GEMINI_MODEL };
+    const out = await callGeminiRest(apiKey, FALLBACK_GEMINI_MODEL, parts);
+    return { ...out, modelUsed: FALLBACK_GEMINI_MODEL };
   }
 }
 
@@ -231,32 +273,26 @@ export class GeminiVisionExtractor implements ReceiptExtractor {
     if (!input.imageBase64) {
       throw new Error("Gambar struk diperlukan untuk mode Gemini Vision.");
     }
-    const ai = new GoogleGenAI({ apiKey: this.apiKey });
     const prompt = buildInstructionPrompt(input.categories, input.retryHint);
 
-    const { res, modelUsed } = await generateWithModelFallback(ai, this.model, [
-      {
-        role: "user",
-        parts: [
-          { text: prompt },
-          {
-            inlineData: {
-              mimeType: input.mimeType || "image/jpeg",
-              data: input.imageBase64,
-            },
+    const { rawText, usage, modelUsed } = await generateWithModelFallback(
+      this.apiKey,
+      this.model,
+      [
+        { text: prompt },
+        {
+          inline_data: {
+            mime_type: input.mimeType || "image/jpeg",
+            data: input.imageBase64,
           },
-        ],
-      },
-    ]);
+        },
+      ]
+    );
 
-    if (!res.text) {
-      throw new Error("Gemini mengembalikan respons kosong.");
-    }
-
-    const parsed = JSON.parse(res.text) as ExtractedReceipt;
+    const parsed = JSON.parse(rawText) as ExtractedReceipt;
     const receipt = sanitizeExtractedReceipt(parsed);
-    const inputTokens = res.usageMetadata?.promptTokenCount;
-    const outputTokens = res.usageMetadata?.candidatesTokenCount;
+    const inputTokens = usage?.promptTokenCount;
+    const outputTokens = usage?.candidatesTokenCount;
 
     return {
       receipt,
@@ -288,7 +324,6 @@ function layoutSortOcrLines(lines: PaddleOcrLine[]): string {
     })
     .sort((a, b) => a.topY - b.topY);
 
-  // Group words/boxes that sit on roughly the same horizontal baseline
   const rows: typeof positioned[] = [];
   for (const item of positioned) {
     const lastRow = rows.at(-1);
@@ -312,9 +347,6 @@ function layoutSortOcrLines(lines: PaddleOcrLine[]): string {
     .join("\n");
 }
 
-/**
- * Pipeline (b): PaddleOCR (via PADDLE_OCR_URL microservice) or raw OCR text -> Gemini Text LLM.
- */
 export class PaddleOcrGeminiTextExtractor implements ReceiptExtractor {
   readonly id = "paddleocr-gemini-text" as const;
   readonly label = "PaddleOCR + Gemini Text LLM";
@@ -324,7 +356,11 @@ export class PaddleOcrGeminiTextExtractor implements ReceiptExtractor {
 
   constructor(apiKey: string, model?: string, paddleUrl?: string) {
     this.apiKey = apiKey;
-    this.model = model || process.env.GEMINI_TEXT_MODEL || process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
+    this.model =
+      model ||
+      process.env.GEMINI_TEXT_MODEL ||
+      process.env.GEMINI_MODEL ||
+      DEFAULT_GEMINI_MODEL;
     this.paddleUrl = paddleUrl || process.env.PADDLE_OCR_URL || "";
   }
 
@@ -364,7 +400,6 @@ export class PaddleOcrGeminiTextExtractor implements ReceiptExtractor {
       throw new Error("Teks OCR struk kosong.");
     }
 
-    const ai = new GoogleGenAI({ apiKey: this.apiKey });
     const prompt = [
       buildInstructionPrompt(input.categories, input.retryHint),
       "",
@@ -372,21 +407,16 @@ export class PaddleOcrGeminiTextExtractor implements ReceiptExtractor {
       ocrText,
     ].join("\n");
 
-    const { res, modelUsed } = await generateWithModelFallback(ai, this.model, [
-      {
-        role: "user",
-        parts: [{ text: prompt }],
-      },
-    ]);
+    const { rawText, usage, modelUsed } = await generateWithModelFallback(
+      this.apiKey,
+      this.model,
+      [{ text: prompt }]
+    );
 
-    if (!res.text) {
-      throw new Error("Gemini Text LLM mengembalikan respons kosong.");
-    }
-
-    const parsed = JSON.parse(res.text) as ExtractedReceipt;
+    const parsed = JSON.parse(rawText) as ExtractedReceipt;
     const receipt = sanitizeExtractedReceipt(parsed);
-    const inputTokens = res.usageMetadata?.promptTokenCount;
-    const outputTokens = res.usageMetadata?.candidatesTokenCount;
+    const inputTokens = usage?.promptTokenCount;
+    const outputTokens = usage?.candidatesTokenCount;
 
     return {
       receipt,

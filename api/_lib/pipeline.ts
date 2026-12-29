@@ -1,12 +1,10 @@
-import type {
-  ReceiptExtractInput,
-  ReceiptExtractor,
-} from "../../src/lib/receipt/extractor";
 import {
   sanitizeExtractedReceipt,
   validateReceiptArithmetic,
+  type ReceiptExtractInput,
+  type ReceiptExtractor,
   type ReceiptScanResponse,
-} from "../../src/lib/receipt/schema";
+} from "./receiptCore.js";
 
 /**
  * Runs a ReceiptExtractor with strict schema sanitization, arithmetic verification,

@@ -39,7 +39,7 @@ async function main() {
   if (!fs.existsSync(manifestPath)) {
     console.log(
       "Dataset uji belum ditemukan di benchmarks/receipts/manifest.json.\n" +
-        "Letakkan foto struk + manifest.json (minimal 30 struk) untuk menjalankan benchmark."
+      "Letakkan foto struk + manifest.json (minimal 30 struk) untuk menjalankan benchmark."
     );
     return;
   }

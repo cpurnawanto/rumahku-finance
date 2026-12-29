@@ -1,24 +1,45 @@
-import { createClient } from "@supabase/supabase-js";
+import type { IncomingMessage } from "node:http";
 import {
   GeminiVisionExtractor,
   PaddleOcrGeminiTextExtractor,
-} from "./_lib/geminiExtractors";
-import { extractReceiptWithValidation } from "./_lib/pipeline";
-import type { ReceiptExtractor } from "../src/lib/receipt/extractor";
+} from "./_lib/geminiExtractors.js";
+import { extractReceiptWithValidation } from "./_lib/pipeline.js";
+import type { ReceiptExtractor } from "./_lib/receiptCore.js";
 
-interface ApiRequest {
+interface ApiRequest extends Partial<IncomingMessage> {
   method?: string;
   headers: Record<string, string | string[] | undefined>;
   body?: unknown;
 }
 
 interface ApiResponse {
+  setHeader?(name: string, value: string): void;
   status(code: number): ApiResponse;
   json(payload: unknown): void;
 }
 
+async function readJsonBody(req: ApiRequest): Promise<Record<string, unknown>> {
+  if (req.body && typeof req.body === "object") {
+    return req.body as Record<string, unknown>;
+  }
+  if (typeof req.body === "string") {
+    return req.body ? (JSON.parse(req.body) as Record<string, unknown>) : {};
+  }
+  if (typeof req.on === "function") {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req as AsyncIterable<Buffer | string>) {
+      chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+    }
+    const text = Buffer.concat(chunks).toString("utf8").trim();
+    return text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  }
+  return {};
+}
+
 async function verifyAuthenticatedUser(authHeader: string | undefined): Promise<boolean> {
-  const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "").trim();
+  const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "")
+    .trim()
+    .replace(/\/$/, "");
   const supabaseAnonKey = (
     process.env.SUPABASE_ANON_KEY ||
     process.env.VITE_SUPABASE_ANON_KEY ||
@@ -26,7 +47,7 @@ async function verifyAuthenticatedUser(authHeader: string | undefined): Promise<
   ).trim();
 
   if (!supabaseUrl || !supabaseAnonKey) {
-    return true; // Local dev without Supabase env configured on server
+    return true;
   }
 
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
@@ -36,46 +57,63 @@ async function verifyAuthenticatedUser(authHeader: string | undefined): Promise<
   const token = authHeader.slice(7).trim();
   if (!token) return false;
 
-  const client = createClient(supabaseUrl, supabaseAnonKey);
-  const { data, error } = await client.auth.getUser(token);
-  return !error && Boolean(data.user);
+  const resp = await fetch(`${supabaseUrl}/auth/v1/user`, {
+    method: "GET",
+    headers: {
+      apikey: supabaseAnonKey,
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  return resp.ok;
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
-  if (req.method !== "POST") {
-    res.status(405).json({ error: "Method not allowed" });
-    return;
-  }
-
-  const rawAuth = req.headers.authorization;
-  const authHeader = Array.isArray(rawAuth) ? rawAuth[0] : rawAuth;
-  const isAuthed = await verifyAuthenticatedUser(authHeader);
-  if (!isAuthed) {
-    res.status(401).json({ error: "Sesi login tidak valid. Silakan masuk ulang." });
-    return;
-  }
-
-  const apiKey = (process.env.GEMINI_API_KEY || "").trim();
-  if (!apiKey) {
-    res.status(500).json({
-      error:
-        "GEMINI_API_KEY belum diatur di server Vercel (Settings -> Environment Variables).",
-    });
-    return;
-  }
+  res.setHeader?.("Content-Type", "application/json; charset=utf-8");
 
   try {
-    const body = (typeof req.body === "string" ? JSON.parse(req.body) : req.body) as {
-      extractor?: string;
-      imageBase64?: string;
-      mimeType?: string;
-      rawText?: string;
-      categories?: string[];
-    };
+    if (req.method === "GET") {
+      res.status(200).json({
+        ok: true,
+        hasGeminiKey: Boolean((process.env.GEMINI_API_KEY || "").trim()),
+        model: process.env.GEMINI_MODEL || "gemini-3.8-flash",
+        node: process.version,
+      });
+      return;
+    }
 
-    const categories = Array.isArray(body?.categories) ? body.categories : [];
+    if (req.method !== "POST") {
+      res.status(405).json({ error: "Method not allowed" });
+      return;
+    }
+
+    const rawAuth = req.headers.authorization;
+    const authHeader = Array.isArray(rawAuth) ? rawAuth[0] : rawAuth;
+    const isAuthed = await verifyAuthenticatedUser(authHeader);
+    if (!isAuthed) {
+      res.status(401).json({ error: "Sesi login tidak valid. Silakan masuk ulang." });
+      return;
+    }
+
+    const apiKey = (process.env.GEMINI_API_KEY || "").trim();
+    if (!apiKey) {
+      res.status(500).json({
+        error:
+          "GEMINI_API_KEY belum diatur di server Vercel (Settings -> Environment Variables).",
+      });
+      return;
+    }
+
+    const body = await readJsonBody(req);
+    const categories = Array.isArray(body.categories)
+      ? body.categories.map((c) => String(c))
+      : [];
+    const imageBase64 =
+      typeof body.imageBase64 === "string" ? body.imageBase64 : undefined;
+    const mimeType = typeof body.mimeType === "string" ? body.mimeType : undefined;
+    const rawText = typeof body.rawText === "string" ? body.rawText : undefined;
+
     const requestedExtractor =
-      body?.extractor === "paddleocr-gemini-text" || (body?.rawText && !body?.imageBase64)
+      body.extractor === "paddleocr-gemini-text" || (rawText && !imageBase64)
         ? "paddleocr-gemini-text"
         : "gemini-vision";
 
@@ -85,9 +123,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         : new GeminiVisionExtractor(apiKey);
 
     const result = await extractReceiptWithValidation(extractor, {
-      imageBase64: body?.imageBase64,
-      mimeType: body?.mimeType,
-      rawText: body?.rawText,
+      imageBase64,
+      mimeType,
+      rawText,
       categories,
     });
 
@@ -95,6 +133,6 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Gagal memproses ekstraksi struk.";
-    res.status(400).json({ error: message });
+    res.status(500).json({ error: message });
   }
 }
