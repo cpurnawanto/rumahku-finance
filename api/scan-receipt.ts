@@ -229,6 +229,18 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         : undefined,
     });
 
+    console.info(
+      "[SCAN_RECEIPT_OK]",
+      JSON.stringify({
+        model: result.model,
+        fallbackUsed: result.fallbackUsed,
+        attempts: result.attempts,
+        firstTokenMs: result.timings.firstTokenMs,
+        responseCompleteMs: result.timings.responseCompleteMs,
+        valid: result.validation.valid,
+      })
+    );
+
     if (wantsSse) {
       sendSse(res, "result", result);
       res.end?.();

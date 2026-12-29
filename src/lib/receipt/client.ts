@@ -19,7 +19,7 @@ export interface ScanReceiptApiParams {
   onStage?: (stage: "uploaded" | "first_token", info?: { firstTokenMs?: number }) => void;
 }
 
-const CLIENT_TOTAL_TIMEOUT_MS = 10_500;
+const CLIENT_TOTAL_TIMEOUT_MS = 11_500;
 const USER_GENERIC_SCAN_ERROR = "Gagal memindai, coba lagi";
 
 export async function callScanReceiptApi(
@@ -34,8 +34,8 @@ export async function callScanReceiptApi(
     thinkingMinimal: true,
     mediaResolution: "MEDIA_RESOLUTION_MEDIUM",
     streaming: true,
-    totalTimeoutMs: 8_500,
-    perAttemptTimeoutMs: 4_000,
+    totalTimeoutMs: 9_000,
+    perAttemptTimeoutMs: 4_500,
     ...payload.options,
   };
 
@@ -67,7 +67,7 @@ export async function callScanReceiptApi(
 
   const controller = new AbortController();
   const timeoutMs =
-    (mergedOptions.totalTimeoutMs ?? 8_500) + 2_000 || CLIENT_TOTAL_TIMEOUT_MS;
+    (mergedOptions.totalTimeoutMs ?? 9_000) + 2_500 || CLIENT_TOTAL_TIMEOUT_MS;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const fetchStartedAt = performance.now();
 

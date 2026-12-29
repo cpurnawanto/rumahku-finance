@@ -273,6 +273,7 @@ export function ScanReceiptModal({
         maxWidth: 1000,
         quality: 0.8,
         enableAutoCrop: true,
+        enableClahe: true,
         preferWebP: true,
       });
       const previewUrlLocal = URL.createObjectURL(processed.blob);

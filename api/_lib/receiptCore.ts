@@ -222,7 +222,14 @@ export function validateReceiptArithmetic(
 
     if (item.qty !== null && item.unit_price !== null) {
       const calc = Math.round(item.qty * item.unit_price);
-      if (Math.abs(calc - item.line_total) > LINE_TOLERANCE_IDR) {
+      const calcFromGrams =
+        item.qty >= 20 ? Math.round((item.qty / 1000) * item.unit_price) : null;
+      const matchesDirect = Math.abs(calc - item.line_total) <= LINE_TOLERANCE_IDR;
+      const matchesGrams =
+        calcFromGrams !== null &&
+        Math.abs(calcFromGrams - item.line_total) <= LINE_TOLERANCE_IDR;
+
+      if (!matchesDirect && !matchesGrams) {
         flaggedSet.add(idx);
         issues.push(
           `${rowLabel}: ${item.qty} x ${item.unit_price} = ${calc}, berbeda dengan subtotal baris ${item.line_total}.`

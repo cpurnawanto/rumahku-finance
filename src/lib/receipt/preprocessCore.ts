@@ -80,6 +80,8 @@ export function computeNoUpscaleDimensions(
   return { width: safeMaxW, height };
 }
 
+let cachedWebpEncodeSupported: boolean | null = null;
+
 /**
  * Encodes canvas to WebP when preferWebP=true, explicitly checking blob.type === "image/webp".
  * Falls back to JPEG whenever WebP encoding is unsupported (e.g., iOS/Safari returning image/png or null).
@@ -92,14 +94,21 @@ export async function encodeCanvasWithWebPFallback<C extends CanvasLike>(
 ): Promise<{ blob: Blob; mimeType: ReceiptOutputMimeType; webpSupported: boolean }> {
   const q = normalizeQuality(quality);
 
-  if (preferWebP) {
+  if (preferWebP && cachedWebpEncodeSupported !== false) {
     try {
       const webpBlob = await adapter.encodeBlob(canvas, "image/webp", q);
       if (webpBlob && webpBlob.type === "image/webp" && webpBlob.size > 0) {
+        cachedWebpEncodeSupported = true;
         return { blob: webpBlob, mimeType: "image/webp", webpSupported: true };
       }
+      // Cache unsupported result only when tested on a real initialized canvas
+      if (canvas.width > 16) {
+        cachedWebpEncodeSupported = false;
+      }
     } catch {
-      // Fall through to JPEG
+      if (canvas.width > 16) {
+        cachedWebpEncodeSupported = false;
+      }
     }
   }
 
@@ -171,7 +180,7 @@ export function detectReceiptCropRect(
   centerLumas.sort((a, b) => a - b);
   // 75th percentile avoids dark printed text and captures thermal paper brightness
   const paperLuma = centerLumas[Math.floor(centerLumas.length * 0.75)];
-  const minPaperLuma = Math.max(85, paperLuma * 0.72);
+  const minPaperLuma = Math.max(80, paperLuma * 0.68);
 
   // Build binary foreground mask for neutral paper pixels
   const rowCounts = new Uint16Array(sampleH);
@@ -185,7 +194,7 @@ export function detectReceiptCropRect(
       const b = data[idx + 2];
       const luma = 0.299 * r + 0.587 * g + 0.114 * b;
       const chroma = Math.max(r, g, b) - Math.min(r, g, b);
-      if (luma >= minPaperLuma && chroma <= 52) {
+      if (luma >= minPaperLuma && chroma <= 46) {
         rowCounts[y] += 1;
         colCounts[x] += 1;
       }
@@ -204,9 +213,9 @@ export function detectReceiptCropRect(
   let right = sampleW - 1;
   while (right > left && colCounts[right] < minColSupport) right--;
 
-  // Add generous safety padding (~3%) so receipt borders/logos are never clipped
-  const padX = Math.max(2, Math.round(sampleW * 0.03));
-  const padY = Math.max(2, Math.round(sampleH * 0.03));
+  // Add generous safety padding (~4%) so shadowed receipt borders/logos are never clipped
+  const padX = Math.max(2, Math.round(sampleW * 0.04));
+  const padY = Math.max(2, Math.round(sampleH * 0.04));
   left = Math.max(0, left - padX);
   right = Math.min(sampleW - 1, right + padX);
   top = Math.max(0, top - padY);

@@ -11,9 +11,9 @@ import {
 const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 const DEFAULT_FALLBACK_MODEL = "gemini-3.1-flash-lite";
 
-// Fit comfortably inside Vercel's 10s serverless function execution limit
-const DEFAULT_TOTAL_TIMEOUT_MS = 8_500;
-const DEFAULT_ATTEMPT_TIMEOUT_MS = 4_000;
+// Fit safely inside Vercel's 10s serverless function execution limit
+const DEFAULT_TOTAL_TIMEOUT_MS = 9_000;
+const DEFAULT_ATTEMPT_TIMEOUT_MS = 4_500;
 
 const VERBOSE_RECEIPT_SCHEMA = {
   type: "OBJECT",
@@ -186,6 +186,7 @@ function buildInstructionPrompt(
     ? [
         "Ekstrak struk belanja Indonesia ke JSON sesuai skema.",
         "Aturan: jangan mengarang angka (buram=null, u=true+r); abaikan nomor kartu/member/PIN/HP; titik/koma ribuan IDR (,00 diabaikan); tot=Grand Total (bukan Tunai/Kembalian).",
+        "Jika ada diskon/HEMAT per item atau TOTAL HEMAT, pastikan sum(it.lt) - disc + tax + rnd = tot; barang timbangan gram: isi q dalam gram atau kg konsisten dengan harga.",
         `Pilih cat dari: [${categoryList}].`,
       ]
     : [
@@ -289,7 +290,8 @@ async function callGeminiOnce(params: {
   parts: GeminiPart[];
   generationConfig: Record<string, unknown>;
   streaming: boolean;
-  timeoutMs: number;
+  firstTokenTimeoutMs: number;
+  maxTotalWaitMs: number;
   onFirstToken?: (elapsedMs: number) => void;
 }): Promise<{
   rawText: string;
@@ -303,7 +305,8 @@ async function callGeminiOnce(params: {
     parts,
     generationConfig,
     streaming,
-    timeoutMs,
+    firstTokenTimeoutMs,
+    maxTotalWaitMs,
     onFirstToken,
   } = params;
 
@@ -313,7 +316,18 @@ async function callGeminiOnce(params: {
   )}:${action}key=${encodeURIComponent(apiKey)}`;
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), Math.max(400, timeoutMs));
+  const maxTimer = setTimeout(() => controller.abort(), Math.max(500, maxTotalWaitMs));
+  // Stall guard: abort early only if no first token arrives in time, instead of killing active streams
+  let stallTimer: ReturnType<typeof setTimeout> | null = setTimeout(
+    () => controller.abort(),
+    Math.max(500, Math.min(firstTokenTimeoutMs, maxTotalWaitMs))
+  );
+  const clearStallTimer = () => {
+    if (stallTimer !== null) {
+      clearTimeout(stallTimer);
+      stallTimer = null;
+    }
+  };
   const startedAt = Date.now();
 
   try {
@@ -328,12 +342,14 @@ async function callGeminiOnce(params: {
     });
 
     if (!resp.ok) {
+      clearStallTimer();
       const errData = (await resp.json().catch(() => ({}))) as GeminiRestResponse;
       const errMsg = errData?.error?.message || `HTTP ${resp.status}`;
       throw new GeminiCallError(`Gemini (${model}): ${errMsg}`, resp.status, false);
     }
 
     if (!streaming || !resp.body) {
+      clearStallTimer();
       const data = (await resp.json().catch(() => ({}))) as GeminiRestResponse;
       const rawText =
         data.candidates?.[0]?.content?.parts?.find((p) => typeof p.text === "string")
@@ -361,6 +377,7 @@ async function callGeminiOnce(params: {
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
+      clearStallTimer();
       buffer += decoder.decode(value, { stream: true });
 
       const lines = buffer.split(/\r?\n/);
@@ -409,7 +426,7 @@ async function callGeminiOnce(params: {
     const isAbort = err instanceof Error && err.name === "AbortError";
     if (isAbort) {
       throw new GeminiCallError(
-        `Gemini (${model}) timeout setelah ${timeoutMs}ms.`,
+        `Gemini (${model}) timeout setelah ${Date.now() - startedAt}ms.`,
         504,
         true
       );
@@ -418,7 +435,8 @@ async function callGeminiOnce(params: {
       err instanceof Error ? err.message : `Gagal memanggil Gemini (${model}).`
     );
   } finally {
-    clearTimeout(timer);
+    clearStallTimer();
+    clearTimeout(maxTimer);
   }
 }
 
@@ -482,7 +500,8 @@ async function generateWithFallbackAndBudget(params: {
     const remaining = totalBudget - elapsed;
     if (remaining < 700) break;
 
-    const attemptTimeout = Math.min(options.perAttemptTimeoutMs, remaining);
+    const firstTokenTimeoutMs = Math.min(options.perAttemptTimeoutMs, remaining);
+    const maxTotalWaitMs = remaining;
     const includeMediaResolution =
       options.mediaResolution !== "MEDIA_RESOLUTION_UNSPECIFIED";
 
@@ -493,7 +512,8 @@ async function generateWithFallbackAndBudget(params: {
         parts,
         generationConfig: buildGenerationConfig(options, includeMediaResolution),
         streaming: options.streaming,
-        timeoutMs: attemptTimeout,
+        firstTokenTimeoutMs,
+        maxTotalWaitMs,
         onFirstToken,
       });
       return { ...out, modelUsed: model, fallbackUsed: i > 0 };
@@ -502,6 +522,32 @@ async function generateWithFallbackAndBudget(params: {
       const status = err instanceof GeminiCallError ? err.status : undefined;
       const isTimeout = err instanceof GeminiCallError ? err.isTimeout : false;
       const msg = err instanceof Error ? err.message : String(err);
+
+      // If endpoint rejects mediaResolution with 400, retry same model once without it
+      if (
+        includeMediaResolution &&
+        status === 400 &&
+        /mediaResolution|media_resolution|unknown/i.test(msg)
+      ) {
+        const remAfter400 = totalBudget - (Date.now() - budgetStart);
+        if (remAfter400 >= 700) {
+          try {
+            const out = await callGeminiOnce({
+              apiKey,
+              model,
+              parts,
+              generationConfig: buildGenerationConfig(options, false),
+              streaming: options.streaming,
+              firstTokenTimeoutMs: Math.min(options.perAttemptTimeoutMs, remAfter400),
+              maxTotalWaitMs: remAfter400,
+              onFirstToken,
+            });
+            return { ...out, modelUsed: model, fallbackUsed: i > 0 };
+          } catch (innerErr) {
+            lastError = innerErr;
+          }
+        }
+      }
 
       if (isModelNotFoundError(status, msg)) {
         await notifyDeveloperModelError(model, status, msg);
