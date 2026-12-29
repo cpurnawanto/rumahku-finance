@@ -30,7 +30,7 @@ function nowISO(): string {
 }
 
 function stripLocalFields(tx: Transaction) {
-  return {
+  const base: Record<string, unknown> = {
     id: tx.id,
     household_id: tx.household_id,
     type: tx.type,
@@ -43,6 +43,10 @@ function stripLocalFields(tx: Transaction) {
     client_mutation_id: tx.client_mutation_id,
     deleted_at: tx.deleted_at,
   };
+  if (tx.receipt_items && tx.receipt_items.length > 0) {
+    base.receipt_items = tx.receipt_items;
+  }
+  return base;
 }
 
 export async function saveTransactionLocal(
@@ -53,6 +57,7 @@ export async function saveTransactionLocal(
 ): Promise<Transaction> {
   const timestamp = nowISO();
   const mutationId = crypto.randomUUID();
+  const items = draft.receipt_items ?? existing?.receipt_items ?? [];
 
   const record: Transaction = existing
     ? {
@@ -63,6 +68,7 @@ export async function saveTransactionLocal(
         category_id: draft.type === "transfer" ? null : draft.category_id,
         description: draft.description.trim(),
         paid_by: draft.paid_by,
+        receipt_items: items,
         client_mutation_id: existing.client_mutation_id ?? mutationId,
         updated_at: timestamp,
         sync_status: "pending",
@@ -77,6 +83,7 @@ export async function saveTransactionLocal(
         category_id: draft.type === "transfer" ? null : draft.category_id,
         description: draft.description.trim(),
         paid_by: draft.paid_by,
+        receipt_items: items,
         created_by: currentUserId,
         client_mutation_id: mutationId,
         created_at: timestamp,
@@ -428,15 +435,34 @@ async function processQueueItem(item: SyncQueueItem): Promise<"synced" | "confli
       }
     }
 
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from("transactions")
       .upsert(item.payload, { onConflict: "id" })
       .select("*")
       .single();
 
+    // Fallback if 006_receipt_items.sql has not been applied yet in Supabase
+    if (
+      error &&
+      "receipt_items" in item.payload &&
+      (error.code === "42703" || error.code === "PGRST204")
+    ) {
+      const { receipt_items: _ignored, ...withoutItems } = item.payload;
+      const retry = await supabase
+        .from("transactions")
+        .upsert(withoutItems, { onConflict: "id" })
+        .select("*")
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
+
     if (error) throw error;
+    const localExisting = await db.transactions.get(id);
     await db.transactions.put({
       ...(data as Transaction),
+      receipt_items:
+        (data as Transaction).receipt_items ?? localExisting?.receipt_items ?? [],
       sync_status: "synced",
       sync_error: null,
     });

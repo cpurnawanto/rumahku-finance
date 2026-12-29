@@ -46,11 +46,11 @@ export function AuthScreen() {
         <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 16 }}>
           <div
             style={{
-              width: 44,
-              height: 44,
-              borderRadius: 14,
-              background: "#18201E",
-              color: "#F7F7F5",
+              width: 46,
+              height: 46,
+              borderRadius: 16,
+              background: "var(--night)",
+              color: "var(--lime)",
               display: "grid",
               placeItems: "center",
             }}

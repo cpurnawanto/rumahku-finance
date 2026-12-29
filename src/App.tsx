@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import {
   AlertTriangle,
+  Camera,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -11,6 +12,7 @@ import {
   List,
   PieChart,
   Plus,
+  Receipt,
   RefreshCw,
   Search,
   Sparkles,
@@ -35,6 +37,7 @@ import { AuthScreen } from "./components/AuthScreen";
 import { CurrencyInput } from "./components/CurrencyInput";
 import { MonthlyBudgetView } from "./components/MonthlyBudgetView";
 import { RecommendationsTab } from "./components/RecommendationsTab";
+import { ScanReceiptModal } from "./components/ScanReceiptModal";
 import { TransactionModal } from "./components/TransactionModal";
 import { db } from "./lib/db";
 import {
@@ -101,6 +104,7 @@ export default function App() {
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
   const [txModalOpen, setTxModalOpen] = useState(false);
+  const [scanModalOpen, setScanModalOpen] = useState(false);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
 
   const [txFilter, setTxFilter] = useState<TxFilter>("all");
@@ -677,6 +681,12 @@ export default function App() {
           <div className="tx-meta">
             <span>{formatShortDate(tx.transaction_date)}</span>
             <span className="badge payer">Bayar: {payerName}</span>
+            {tx.receipt_items && tx.receipt_items.length > 0 && (
+              <span className="badge receipt">
+                <Receipt size={11} />
+                {tx.receipt_items.length} item
+              </span>
+            )}
             {tx.created_by !== tx.paid_by && <span>Catat: {creatorName}</span>}
           </div>
         </div>
@@ -692,12 +702,27 @@ export default function App() {
     <div className="app-shell">
       <header className="top-bar">
         <div className="brand-title">
-          <h1>RUMAHKU</h1>
+          <h1>
+            <span className="brand-dot" aria-hidden="true" />
+            RUMAHKU
+          </h1>
           <span className="brand-subtitle">
             {household?.name ?? "Keluarga"} · {currentUserName}
           </span>
         </div>
-        {renderSyncPill()}
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <button
+            type="button"
+            className="status-pill"
+            style={{ background: "var(--lime)", borderColor: "var(--lime)", color: "var(--ink)" }}
+            onClick={() => setScanModalOpen(true)}
+            title="Scan Struk Belanja"
+          >
+            <Camera size={14} />
+            Scan
+          </button>
+          {renderSyncPill()}
+        </div>
       </header>
 
       <div className="month-nav">
@@ -847,6 +872,27 @@ export default function App() {
             <div className="transfer-note">
               <span>Transfer Internal (Dampak Rp0)</span>
               <strong className="tabular">{formatIDR(monthSummary.totalTransfer)}</strong>
+            </div>
+            <div className="hero-actions">
+              <button
+                type="button"
+                className="btn-lime"
+                onClick={() => setScanModalOpen(true)}
+              >
+                <Camera size={16} />
+                Scan Struk
+              </button>
+              <button
+                type="button"
+                className="btn-hero-ghost"
+                onClick={() => {
+                  setEditingTx(null);
+                  setTxModalOpen(true);
+                }}
+              >
+                <Plus size={16} />
+                Catat Manual
+              </button>
             </div>
           </section>
 
@@ -1133,6 +1179,16 @@ export default function App() {
         onClose={() => setTxModalOpen(false)}
         onSave={handleSaveTransaction}
         onDelete={handleDeleteTransaction}
+      />
+
+      {/* Receipt Scanner Modal */}
+      <ScanReceiptModal
+        open={scanModalOpen}
+        categories={categories}
+        members={members}
+        currentUserId={currentUserId}
+        onClose={() => setScanModalOpen(false)}
+        onSave={(draft) => handleSaveTransaction(draft, null)}
       />
 
       {/* Opening Balance Modal */}

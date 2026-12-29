@@ -21,6 +21,13 @@ export interface HouseholdMember {
   display_name: string;
 }
 
+export interface ReceiptItem {
+  id: string;
+  name: string;
+  qty: number;
+  price: number; // total line price in integer rupiah
+}
+
 export interface Transaction {
   id: string;
   household_id: string;
@@ -35,6 +42,7 @@ export interface Transaction {
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
+  receipt_items?: ReceiptItem[];
   sync_status?: SyncStatus;
   sync_error?: string | null;
 }
@@ -73,6 +81,7 @@ export interface TransactionDraft {
   category_id: string | null;
   description: string;
   paid_by: string;
+  receipt_items?: ReceiptItem[];
 }
 
 export interface SyncConflict {

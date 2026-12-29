@@ -1,8 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Trash2, X } from "lucide-react";
+import { Plus, Receipt, Trash2, X } from "lucide-react";
 import type {
   Category,
   HouseholdMember,
+  ReceiptItem,
   Transaction,
   TransactionDraft,
   TransactionType,
@@ -38,6 +39,7 @@ export function TransactionModal({
   const [categoryId, setCategoryId] = useState<string>("");
   const [description, setDescription] = useState("");
   const [paidBy, setPaidBy] = useState(currentUserId);
+  const [receiptItems, setReceiptItems] = useState<ReceiptItem[]>([]);
   const [saving, setSaving] = useState(false);
 
   const filteredCategories = categories.filter(
@@ -53,6 +55,7 @@ export function TransactionModal({
       setCategoryId(editing.category_id ?? "");
       setDescription(editing.description);
       setPaidBy(editing.paid_by);
+      setReceiptItems(editing.receipt_items ?? []);
     } else {
       setType("expense");
       setNumericAmount(0);
@@ -61,6 +64,7 @@ export function TransactionModal({
       setCategoryId(firstExpense?.id ?? "");
       setDescription("");
       setPaidBy(currentUserId);
+      setReceiptItems([]);
     }
   }, [open, editing, categories, currentUserId]);
 
@@ -90,6 +94,9 @@ export function TransactionModal({
     if (numericAmount <= 0) return;
     setSaving(true);
     try {
+      const cleanItems = receiptItems
+        .filter((it) => it.name.trim() && it.price > 0)
+        .map((it) => ({ ...it, name: it.name.trim(), qty: Math.max(1, it.qty) }));
       await onSave(
         {
           type,
@@ -98,6 +105,7 @@ export function TransactionModal({
           category_id: type === "transfer" ? null : categoryId || null,
           description: description.trim() || (type === "transfer" ? "Transfer internal" : ""),
           paid_by: paidBy,
+          receipt_items: cleanItems,
         },
         editing
       );
@@ -285,6 +293,100 @@ export function TransactionModal({
               onChange={(e) => setDescription(e.target.value)}
             />
           </div>
+
+          {type === "expense" && (
+            <div className="field">
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  marginBottom: 6,
+                }}
+              >
+                <label style={{ margin: 0, display: "inline-flex", alignItems: "center", gap: 5 }}>
+                  <Receipt size={13} />
+                  Rincian Struk ({receiptItems.length})
+                </label>
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() =>
+                    setReceiptItems((prev) => [
+                      ...prev,
+                      { id: crypto.randomUUID(), name: "", qty: 1, price: 0 },
+                    ])
+                  }
+                >
+                  <Plus size={12} style={{ verticalAlign: "middle" }} /> Tambah Barang
+                </button>
+              </div>
+              {receiptItems.length > 0 && (
+                <div className="receipt-cream-card" style={{ padding: 12 }}>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+                    {receiptItems.map((item) => (
+                      <div key={item.id} className="receipt-item-edit-row">
+                        <input
+                          className="input"
+                          style={{ flex: 1.4, padding: "7px 9px", fontSize: 12 }}
+                          placeholder="Nama barang"
+                          value={item.name}
+                          onChange={(e) =>
+                            setReceiptItems((prev) =>
+                              prev.map((x) =>
+                                x.id === item.id ? { ...x, name: e.target.value } : x
+                              )
+                            )
+                          }
+                        />
+                        <input
+                          className="input tabular"
+                          inputMode="numeric"
+                          style={{ width: 42, padding: "7px 4px", fontSize: 12, textAlign: "center" }}
+                          value={item.qty}
+                          onChange={(e) =>
+                            setReceiptItems((prev) =>
+                              prev.map((x) =>
+                                x.id === item.id
+                                  ? {
+                                      ...x,
+                                      qty: Math.max(
+                                        1,
+                                        Number(e.target.value.replace(/[^\d]/g, "")) || 1
+                                      ),
+                                    }
+                                  : x
+                              )
+                            )
+                          }
+                        />
+                        <div style={{ flex: 1.15 }}>
+                          <CurrencyInput
+                            value={item.price}
+                            onChange={(price) =>
+                              setReceiptItems((prev) =>
+                                prev.map((x) => (x.id === item.id ? { ...x, price } : x))
+                              )
+                            }
+                            style={{ padding: "7px 8px 7px 32px", fontSize: 12 }}
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          className="icon-trash-btn"
+                          onClick={() =>
+                            setReceiptItems((prev) => prev.filter((x) => x.id !== item.id))
+                          }
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           <div style={{ display: "flex", gap: 10, marginTop: 18 }}>
             {editing && (
