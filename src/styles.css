@@ -1122,3 +1122,88 @@ textarea {
   margin-top: 2px;
   accent-color: var(--night);
 }
+
+.pattern-bar {
+  display: flex;
+  height: 12px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--surface-muted);
+  gap: 2px;
+}
+
+.pattern-seg.essential {
+  background: var(--night);
+}
+
+.pattern-seg.goodwill {
+  background: var(--income);
+}
+
+.pattern-seg.lifestyle {
+  background: var(--rupi);
+}
+
+.pattern-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.pattern-legend .dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  margin-right: 5px;
+}
+
+.pattern-legend .dot.essential {
+  background: var(--night);
+}
+
+.pattern-legend .dot.goodwill {
+  background: var(--income);
+}
+
+.pattern-legend .dot.lifestyle {
+  background: var(--rupi);
+}
+
+.shura-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.shura-row {
+  border-radius: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+}
+
+.shura-row.status-ok {
+  background: #f4fbf7;
+  border-color: rgba(21, 128, 61, 0.2);
+}
+
+.shura-row.status-warn {
+  background: #fffaf2;
+  border-color: rgba(180, 83, 9, 0.24);
+}
+
+.shura-q {
+  font-size: 12px;
+  font-weight: 700;
+  margin-bottom: 3px;
+}
+
+.shura-a {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}

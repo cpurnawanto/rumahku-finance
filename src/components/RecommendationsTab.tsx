@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
+  BookOpenCheck,
   CheckCircle2,
   Flame,
   Lightbulb,
   LogOut,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   TrendingUp,
@@ -181,7 +183,7 @@ export function RecommendationsTab({
             </div>
             <div>
               <div style={{ fontSize: 14, fontWeight: 700 }}>
-                Rekomendasi Asisten AI
+                Rekomendasi Asisten AI · Syariah Keluarga
               </div>
               <div style={{ fontSize: 11, color: "var(--ink-secondary)" }}>
                 {formatMonthLabel(selectedMonth)} · Hari ke-{analysis.elapsedDays} dari{" "}
@@ -556,6 +558,131 @@ export function RecommendationsTab({
         </div>
       )}
 
+      {/* 3-Pattern Spending Balance & Emergency Fund Benchmarks (Hal 8, 11-12 Panduan) */}
+      <div className="card">
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 8,
+            marginBottom: 10,
+          }}
+        >
+          <div>
+            <h2 className="section-title">Pola Pengeluaran &amp; Dana Darurat</h2>
+            <div style={{ fontSize: 11, color: "var(--ink-secondary)", marginTop: 2 }}>
+              Berdasarkan Panduan Keuangan Keluarga Syariah
+            </div>
+          </div>
+          <ShieldCheck size={18} color="var(--income)" />
+        </div>
+
+        <div className="pattern-bar" aria-label="Proporsi pola pengeluaran">
+          <div
+            className="pattern-seg essential"
+            style={{ width: `${analysis.shariahProfile.essentialSharePct}%` }}
+          />
+          <div
+            className="pattern-seg goodwill"
+            style={{ width: `${analysis.shariahProfile.goodwillAndSavingSharePct}%` }}
+          />
+          <div
+            className="pattern-seg lifestyle"
+            style={{ width: `${analysis.shariahProfile.lifestyleSharePct}%` }}
+          />
+        </div>
+
+        <div className="pattern-legend tabular">
+          <span>
+            <i className="dot essential" /> Pokok ({analysis.shariahProfile.essentialSharePct}% ·{" "}
+            {formatIDR(analysis.shariahProfile.essentialTotal)})
+          </span>
+          <span>
+            <i className="dot goodwill" /> Kebaikan &amp; Savings (
+            {analysis.shariahProfile.goodwillAndSavingSharePct}% ·{" "}
+            {formatIDR(analysis.shariahProfile.goodwillAndSavingTotal)})
+          </span>
+          <span>
+            <i className="dot lifestyle" /> Gaya Hidup ({analysis.shariahProfile.lifestyleSharePct}% ·{" "}
+            {formatIDR(analysis.shariahProfile.lifestyleTotal)})
+          </span>
+        </div>
+
+        <div className="inspector-box" style={{ marginTop: 12 }}>
+          <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>
+            Patokan Dana Darurat Bertahap (Dari Pengeluaran Pokok Bulan Ini)
+          </div>
+          <div className="inspector-grid tabular">
+            <div>
+              <div className="inspector-label">Tahap Awal (1 Bln)</div>
+              <div className="inspector-val">
+                {formatIDR(analysis.shariahProfile.emergencyFund1M)}
+              </div>
+            </div>
+            <div>
+              <div className="inspector-label">Ideal (3 Bln)</div>
+              <div className="inspector-val">
+                {formatIDR(analysis.shariahProfile.emergencyFund3M)}
+              </div>
+            </div>
+            <div>
+              <div className="inspector-label">Tangguh (6 Bln)</div>
+              <div className="inspector-val">
+                {formatIDR(analysis.shariahProfile.emergencyFund6M)}
+              </div>
+            </div>
+          </div>
+          <div style={{ fontSize: 11, color: "var(--ink-secondary)", marginTop: 8, lineHeight: 1.45 }}>
+            Simpan dana darurat di rekening syariah yang aman &amp; likuid, terpisah dari
+            uang belanja serta bukan untuk liburan atau spekulasi.
+          </div>
+        </div>
+      </div>
+
+      {/* 30-Minute Monthly Shura Evaluation Checklist (Hal 6 & 30 Panduan) */}
+      <div className="card">
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 8,
+            marginBottom: 10,
+          }}
+        >
+          <div>
+            <h2 className="section-title">Agenda Musyawarah 30 Menit</h2>
+            <div style={{ fontSize: 11, color: "var(--ink-secondary)", marginTop: 2 }}>
+              5 pertanyaan evaluasi bulanan Candra &amp; Bila
+            </div>
+          </div>
+          <BookOpenCheck size={18} color="var(--night)" />
+        </div>
+
+        <div className="shura-list">
+          {analysis.shariahProfile.shuraChecklist.map((item) => (
+            <div key={item.id} className={`shura-row status-${item.status}`}>
+              <div className="shura-q">{item.question}</div>
+              <div className="shura-a">{item.summary}</div>
+            </div>
+          ))}
+        </div>
+
+        <div
+          style={{
+            fontSize: 11,
+            color: "var(--ink-tertiary)",
+            marginTop: 10,
+            lineHeight: 1.45,
+          }}
+        >
+          Catatan amanah: ringkasan ini alat musyawarah keluarga, bukan fatwa. Untuk
+          rincian fikih zakat, akad pembiayaan, atau waris Mazhab Syafi&apos;i,
+          konsultasikan kepada guru agama atau amil zakat tepercaya.
+        </div>
+      </div>
+
       {/* Account Card */}
       <div className="card">
         <div
@@ -569,7 +696,7 @@ export function RecommendationsTab({
           <div>
             <div style={{ fontSize: 14, fontWeight: 700 }}>{currentUserName}</div>
             <div style={{ fontSize: 12, color: "var(--ink-secondary)" }}>
-              {currentUserEmail} · v0.4.1
+              {currentUserEmail} · v0.4.2
             </div>
           </div>
           <div style={{ display: "flex", gap: 8 }}>

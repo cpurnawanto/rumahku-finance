@@ -27,6 +27,14 @@ type CvInstance = any;
 
 let cvReadyPromise: Promise<CvInstance> | null = null;
 
+/**
+ * Silently preloads OpenCV WASM in the background so receipt scanning starts immediately.
+ */
+export function warmUpOpenCV(): void {
+  void getOpenCV().catch(() => {
+    // Ignore background preload errors; handled explicitly when scanning
+  });
+}
 async function getOpenCV(): Promise<CvInstance> {
   if (!cvReadyPromise) {
     cvReadyPromise = (async () => {
@@ -116,7 +124,7 @@ async function loadImageUprightCanvas(
       el.src = objectUrl;
     });
 
-    const maxDim = 1800;
+    const maxDim = 1150;
     const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
     const rawW = Math.max(1, Math.round(img.width * scale));
     const rawH = Math.max(1, Math.round(img.height * scale));
@@ -401,7 +409,7 @@ export async function preprocessReceiptWithOpenCV(
           warpedMat,
           M,
           new cv.Size(targetW, targetH),
-          cv.INTER_CUBIC,
+          cv.INTER_LINEAR,
           cv.BORDER_REPLICATE,
           new cv.Scalar()
         );
@@ -469,7 +477,7 @@ export async function preprocessReceiptWithOpenCV(
           rotatedMat,
           rotM,
           new cv.Size(working.cols, working.rows),
-          cv.INTER_CUBIC,
+          cv.INTER_LINEAR,
           cv.BORDER_REPLICATE,
           new cv.Scalar()
         );
@@ -503,9 +511,9 @@ export async function preprocessReceiptWithOpenCV(
         enhancedL.delete();
       }
 
-      // Resize final output to maxWidth 1600 for fast upload & sharp vision tokens
+      // Resize final output to maxWidth 1024 for fast upload & sharp vision tokens
       const outCanvas = document.createElement("canvas");
-      const maxOutW = 1600;
+      const maxOutW = 1024;
       if (finalRgb.cols > maxOutW) {
         const outH = Math.round((finalRgb.rows * maxOutW) / finalRgb.cols);
         const resizedOut = new cv.Mat();
@@ -523,7 +531,7 @@ export async function preprocessReceiptWithOpenCV(
         cv.imshow(outCanvas, finalRgb);
       }
 
-      const previewDataUrl = outCanvas.toDataURL("image/jpeg", 0.9);
+      const previewDataUrl = outCanvas.toDataURL("image/jpeg", 0.8);
       const base64 = previewDataUrl.replace(/^data:image\/jpeg;base64,/, "");
 
       return {

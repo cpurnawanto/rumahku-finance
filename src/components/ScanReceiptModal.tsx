@@ -80,6 +80,7 @@ export function ScanReceiptModal({
     model: string;
     attempts: number;
     latencyMs: number;
+    preprocessMs?: number;
     rawExtracted: ExtractedReceipt;
   } | null>(null);
 
@@ -149,13 +150,14 @@ export function ScanReceiptModal({
 
   if (!open) return null;
 
-  function applyApiResponse(res: ReceiptScanResponse) {
+  function applyApiResponse(res: ReceiptScanResponse, preprocessMs?: number) {
     const r = res.receipt;
     setScanMeta({
       extractor: res.extractor,
       model: res.model,
       attempts: res.attempts,
       latencyMs: res.latencyMs,
+      preprocessMs,
       rawExtracted: r,
     });
 
@@ -206,10 +208,12 @@ export function ScanReceiptModal({
     setProgressLabel("Memperbaiki orientasi & tepi struk (OpenCV)...");
 
     try {
+      const t0 = performance.now();
       const processed = await preprocessReceiptWithOpenCV(file);
+      const preprocessMs = Math.round(performance.now() - t0);
       setPreviewUrl(processed.previewDataUrl);
       setProgress(48);
-      setProgressLabel("Membaca rincian struk dengan Gemini Vision...");
+      setProgressLabel("Membaca rincian struk (Gemini Flash-Lite)...");
 
       const result = await callScanReceiptApi({
         extractor: "gemini-vision",
@@ -219,7 +223,7 @@ export function ScanReceiptModal({
       });
 
       setProgress(100);
-      applyApiResponse(result);
+      applyApiResponse(result, preprocessMs);
     } catch (err) {
       if (err instanceof ReceiptImageError) {
         setCaptureError(err.message);
@@ -550,7 +554,14 @@ export function ScanReceiptModal({
                 <CheckCircle2 size={16} color="var(--income)" />
                 <span>
                   Validasi aritmetika cocok ({formatIDR(liveValidation.itemsSum)}
-                  {scanMeta ? ` · ${scanMeta.model} · ${(scanMeta.latencyMs / 1000).toFixed(1)}s` : ""}).
+                  {scanMeta
+                    ? ` · ${scanMeta.model}${
+                        scanMeta.preprocessMs !== undefined
+                          ? ` · OpenCV ${(scanMeta.preprocessMs / 1000).toFixed(1)}s`
+                          : ""
+                      } · AI ${(scanMeta.latencyMs / 1000).toFixed(1)}s`
+                    : ""}
+                  ).
                 </span>
               </div>
             ) : (

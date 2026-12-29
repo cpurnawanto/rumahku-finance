@@ -6,8 +6,8 @@ import {
   type ReceiptExtractor,
 } from "./receiptCore.js";
 
-const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
-const FALLBACK_GEMINI_MODEL = "gemini-2.5-flash";
+const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+const FALLBACK_GEMINI_MODELS = ["gemini-2.5-flash-lite", "gemini-2.5-flash"];
 
 const RECEIPT_RESPONSE_SCHEMA = {
   type: "OBJECT",
@@ -199,6 +199,28 @@ interface GeminiRestResponse {
   };
 }
 
+function buildGenerationConfig(model: string): Record<string, unknown> {
+  const lower = model.toLowerCase();
+  const base: Record<string, unknown> = {
+    responseMimeType: "application/json",
+    responseSchema: RECEIPT_RESPONSE_SCHEMA,
+  };
+
+  if (lower.includes("gemini-2.5")) {
+    base.temperature = 0;
+    base.thinkingConfig = { thinkingBudget: 0 };
+  } else {
+    // Gemini 3.x models support thinkingLevel; minimal minimizes latency for JSON extraction.
+    // Note: gemini-3.5-flash-lite ignores/forbids custom temperature on some endpoints.
+    if (!lower.includes("3.5-flash-lite")) {
+      base.temperature = 0;
+    }
+    base.thinkingConfig = { thinkingLevel: "minimal" };
+  }
+
+  return base;
+}
+
 async function callGeminiRest(
   apiKey: string,
   model: string,
@@ -213,11 +235,7 @@ async function callGeminiRest(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       contents: [{ role: "user", parts }],
-      generationConfig: {
-        temperature: 0,
-        responseMimeType: "application/json",
-        responseSchema: RECEIPT_RESPONSE_SCHEMA,
-      },
+      generationConfig: buildGenerationConfig(model),
     }),
   });
 
@@ -242,20 +260,30 @@ async function generateWithModelFallback(
   preferredModel: string,
   parts: GeminiPart[]
 ) {
-  try {
-    const out = await callGeminiRest(apiKey, preferredModel, parts);
-    return { ...out, modelUsed: preferredModel };
-  } catch (err) {
-    const status = (err as { status?: number })?.status;
-    const msg = err instanceof Error ? err.message : String(err);
-    const shouldFallback =
-      preferredModel !== FALLBACK_GEMINI_MODEL &&
-      (status === 404 || /404|not found|not supported|deprecated/i.test(msg));
-    if (!shouldFallback) throw err;
+  const candidates = [
+    preferredModel,
+    ...FALLBACK_GEMINI_MODELS.filter((m) => m !== preferredModel),
+  ];
 
-    const out = await callGeminiRest(apiKey, FALLBACK_GEMINI_MODEL, parts);
-    return { ...out, modelUsed: FALLBACK_GEMINI_MODEL };
+  let lastError: unknown;
+  for (let i = 0; i < candidates.length; i++) {
+    const model = candidates[i];
+    try {
+      const out = await callGeminiRest(apiKey, model, parts);
+      return { ...out, modelUsed: model };
+    } catch (err) {
+      lastError = err;
+      const status = (err as { status?: number })?.status;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isRecoverable =
+        i < candidates.length - 1 &&
+        (status === 404 ||
+          status === 400 ||
+          /404|not found|not supported|deprecated|unknown field/i.test(msg));
+      if (!isRecoverable) throw err;
+    }
   }
+  throw lastError;
 }
 
 export class GeminiVisionExtractor implements ReceiptExtractor {
